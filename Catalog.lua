@@ -1,0 +1,126 @@
+-- Heirloom: what one character can give this one.
+--   game items: Edit Mode, action bars, key bindings, macros, chat, options
+--   addons: the addon list, then per addon its parts: its per-character save
+--   (copied by Snapshot) and the character's entries in its account save
+--   (found live by key, U.Scan).
+local _, ns = ...
+local U = ns.U
+local C = {}
+ns.C = C
+
+local I = "Interface\\Icons\\"
+
+-- Addons whose parts start unticked: history and collections, not settings.
+C.DATA = {
+	Auctionator = true, CompanionJournal = true, ForeverDungeonJournal = true, ForeverProfiteer = true,
+	LoreForever = true, Mastercraft = true, Narcissus = true, RunLog = true, social_diary = true,
+	SpokenContributions = true, Spoken_Bosses = true, Spoken_Places = true, Spoken_Readables = true,
+	TenMinuteGoblin = true, WardrobeTimeCapsule = true, WaylaidCost = true, ForeverLevelingBiS = true,
+	Details_DataStorage = true, ImprovedForever = true, ForeverRestore = true,
+}
+
+local GAME = {
+	{ key = "editMode", label = "Edit Mode", icon = I .. "INV_Misc_Spyglass_02" },
+	{ key = "actions", label = "Action bars", icon = I .. "INV_Misc_Book_09" },
+	{ key = "bindings", label = "Key bindings", icon = I .. "INV_Misc_Key_03" },
+	{ key = "macros", label = "Macros", icon = I .. "INV_Misc_Note_01" },
+	{ key = "chat", label = "Chat tabs", icon = I .. "INV_Letter_02" },
+	{ key = "options", label = "Options", icon = I .. "INV_Gizmo_02" },
+}
+C.GAME = GAME
+
+local function Detail(key, g)
+	local v = g and g[key]
+	if v == nil then return nil end
+	if key == "editMode" then
+		if v.active and v.active.name then return v.active.name end
+		return #v.layouts > 0 and (#v.layouts .. " layouts") or nil
+	elseif key == "bindings" then
+		if v.set == 1 then return "Account" end
+		return #v.list > 0 and (#v.list .. " keys") or nil
+	elseif key == "actions" then
+		return v.count > 0 and (v.count .. " slots") or nil
+	elseif key == "macros" or key == "chat" then
+		if #v == 0 then return nil end
+		return key == "chat" and (#v .. " tabs") or tostring(#v)
+	elseif key == "options" then
+		local n = 0
+		for _ in pairs(v) do n = n + 1 end
+		return n > 0 and tostring(n) or nil
+	end
+end
+
+function C.Plain(title)
+	return (tostring(title or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""))
+end
+
+local function PartLabel(part)
+	if part.kind == "pc" then return "Character" end
+	local at = part.key:find("@", 1, true)
+	if at then return part.key:sub(1, at - 1) end
+	return part.path[#part.path] or part.sv
+end
+
+-- addons: { { name, title, loaded } } (the game's list; tests pass their own)
+-- saves(name): the account save tables of a loaded addon, { [svName] = table }
+function C.Build(src, me, addons, saves)
+	local cat = { game = {}, addons = {}, byId = {} }
+	local g = src.game
+	for _, def in ipairs(GAME) do
+		local detail = Detail(def.key, g)
+		local item = { id = "g:" .. def.key, key = def.key, label = def.label, icon = def.icon,
+			detail = detail or "", avail = detail ~= nil }
+		cat.game[#cat.game + 1] = item
+		cat.byId[item.id] = item
+	end
+	local on = 0
+	if src.addons then for _ in pairs(src.addons.on) do on = on + 1 end end
+	cat.list = { id = "a:list", label = "Addon list", icon = I .. "INV_Misc_Bag_08",
+		detail = src.addons and (on .. " on") or "", avail = src.addons ~= nil }
+	cat.byId[cat.list.id] = cat.list
+
+	local match = U.Mapper(src, me)
+	for _, a in ipairs(addons) do
+		if a.name ~= "Heirloom" then
+			local parts = {}
+			local snaps = src.saves and src.saves[a.name]
+			if snaps then
+				local names = {}
+				for sv in pairs(snaps) do names[#names + 1] = sv end
+				table.sort(names)
+				for _, sv in ipairs(names) do
+					parts[#parts + 1] = { kind = "pc", sv = sv, size = snaps[sv].size or 0, full = snaps[sv].full }
+				end
+			end
+			if a.loaded and saves then
+				local tables = saves(a.name)
+				local names = {}
+				for sv in pairs(tables) do names[#names + 1] = sv end
+				table.sort(names)
+				for _, sv in ipairs(names) do
+					for _, found in ipairs(U.Scan(tables[sv], match)) do
+						found.kind, found.sv = "key", sv
+						parts[#parts + 1] = found
+					end
+				end
+			end
+			if #parts > 0 then
+				local entry = { id = "addon:" .. a.name, name = a.name, label = C.Plain(a.title or a.name),
+					icon = a.icon, loaded = a.loaded, parts = parts, size = 0 }
+				for _, part in ipairs(parts) do
+					part.id = "p:" .. a.name .. ":" .. part.kind .. ":" .. part.sv .. ":"
+						.. table.concat(part.path or {}, "/") .. ":" .. (part.key or "")
+					part.addon = a.name
+					part.label = PartLabel(part)
+					part.default = (part.size or 0) <= U.DEFAULT_CAP and not C.DATA[a.name]
+					entry.size = entry.size + (part.size or 0)
+					cat.byId[part.id] = part
+				end
+				cat.addons[#cat.addons + 1] = entry
+				cat.byId[entry.id] = entry
+			end
+		end
+	end
+	table.sort(cat.addons, function(x, y) return x.label:lower() < y.label:lower() end)
+	return cat
+end

@@ -1,0 +1,87 @@
+-- Heirloom: keeps each character's things at login and logout, and opens the
+-- window on a new character's first login.
+local ADDON, ns = ...
+local S, A, UI = ns.S, ns.A, ns.UI
+
+local function Say(text) print("|cffdcc28aHeirloom|r " .. text) end
+
+local db
+
+local function Init()
+	HeirloomDB = type(HeirloomDB) == "table" and HeirloomDB or {}
+	db = HeirloomDB
+	db.version = 1
+	db.chars = type(db.chars) == "table" and db.chars or {}
+	db.pending = type(db.pending) == "table" and db.pending or {}
+	db.greeted = type(db.greeted) == "table" and db.greeted or {}
+	db.brought = type(db.brought) == "table" and db.brought or {}
+end
+
+local function HasOthers(guid)
+	for other, c in pairs(db.chars) do
+		if other ~= guid and type(c) == "table" and c.game then return true end
+	end
+	return false
+end
+
+local function AfterLogin()
+	local me = S.Me()
+	if not me then return end
+	local fresh = db.chars[me.guid] == nil
+	S.Take(db, true)
+
+	-- (registered now, so it runs after the other addons' logout code)
+	local logout = CreateFrame("Frame")
+	logout:RegisterEvent("PLAYER_LOGOUT")
+	logout:SetScript("OnEvent", function() pcall(S.Take, db, true) end)
+
+	local brought = db.brought[me.guid]
+	if brought and not brought.told then
+		brought.told = true
+		Say(brought.count .. " brought")
+	end
+	if db.dropped then
+		Say(db.dropped .. " addon saves skipped (addon off)")
+		db.dropped = nil
+	end
+
+	if db.pending[me.guid] then
+		A.Finish(db)
+		if A.PendingReady(db) > 0 then UI.Open() end
+	elseif fresh and (me.level or 99) <= 10 and not db.greeted[me.guid] and HasOthers(me.guid) then
+		db.greeted[me.guid] = true
+		UI.Open(true)
+	end
+end
+
+local events = CreateFrame("Frame")
+events:RegisterEvent("ADDON_LOADED")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
+events:SetScript("OnEvent", function(self, event, arg1)
+	if event == "ADDON_LOADED" and arg1 == ADDON then
+		Init()
+	elseif event == "PLAYER_ENTERING_WORLD" then
+		self:UnregisterEvent("PLAYER_ENTERING_WORLD")
+		-- (Edit Mode loads its layouts on this event: give it time)
+		C_Timer.After(5, AfterLogin)
+	end
+end)
+
+SLASH_HEIRLOOM1 = "/heirloom"
+SLASH_HEIRLOOM2 = "/heir"
+SlashCmdList.HEIRLOOM = function(msg)
+	local command, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+	command = command:lower()
+	if command == "forget" and rest ~= "" then
+		for guid, c in pairs(db.chars) do
+			if type(c) == "table" and c.name and c.name:lower() == rest:lower() then
+				db.chars[guid] = nil
+				Say(c.name .. " forgotten")
+				return
+			end
+		end
+		Say("No " .. rest)
+	else
+		UI.Toggle()
+	end
+end

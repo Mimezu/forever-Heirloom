@@ -1,0 +1,205 @@
+-- Heirloom: pure helpers (no game API), tested in tests\Util.lua.
+--
+-- Characters are found inside other addons' saved data by their key: a GUID,
+-- "Name - Realm" (AceDB), "Name-Realm", "Name Last" (Forever gives a last name
+-- where the realm goes), "name-last"... A key of the source character becomes
+-- the same form of the new one.
+local _, ns = ...
+ns = ns or {}
+local U = {}
+ns.U = U
+
+U.FULL_CAP = 3000    -- a per-character save up to this many values is kept whole
+U.PART_CAP = 600     -- else only its top-level parts up to this size
+U.DEFAULT_CAP = 1500 -- parts bigger than this start unticked (data, not settings)
+
+-- Values in a table, stopping once past limit (nil: count all).
+function U.Count(v, limit)
+	if type(v) ~= "table" then return 1 end
+	local n, seen, stack = 0, {}, { v }
+	while #stack > 0 do
+		local t = stack[#stack]
+		stack[#stack] = nil
+		if not seen[t] then
+			seen[t] = true
+			for _, x in pairs(t) do
+				n = n + 1
+				if type(x) == "table" then stack[#stack + 1] = x end
+			end
+			if limit and n > limit then return n end
+		end
+	end
+	return n
+end
+
+-- Deep copy; remap(string) rewrites keys and string values.
+function U.Copy(v, remap, seen)
+	local kind = type(v)
+	if kind == "string" then return remap and remap(v) or v end
+	if kind ~= "table" then
+		if kind == "function" or kind == "userdata" or kind == "thread" then return nil end
+		return v
+	end
+	seen = seen or {}
+	if seen[v] then return seen[v] end
+	local out = {}
+	seen[v] = out
+	for k, x in pairs(v) do
+		local nk = U.Copy(k, remap, seen)
+		if nk ~= nil then out[nk] = U.Copy(x, remap, seen) end
+	end
+	return out
+end
+
+local function Squash(s) return (s:gsub("%s", ""):lower()) end
+local function Has(...)
+	for i = 1, select("#", ...) do
+		local s = select(i, ...)
+		if type(s) ~= "string" or s == "" then return false end
+	end
+	return true
+end
+
+-- The ways addons write a character's key; index-aligned between two characters.
+local FORMS = {
+	function(c) return Has(c.guid) and c.guid end,
+	function(c) return Has(c.name, c.realm) and c.name .. " - " .. c.realm end,
+	function(c) return Has(c.name, c.nrealm) and c.name .. " - " .. c.nrealm end,
+	function(c) return Has(c.name, c.realm) and c.name .. "-" .. c.realm end,
+	function(c) return Has(c.name, c.nrealm) and c.name .. "-" .. c.nrealm end,
+	function(c) return Has(c.name, c.last) and c.name .. " " .. c.last end,
+	function(c) return Has(c.name, c.last) and c.name .. "-" .. c.last end,
+	function(c) return Has(c.name, c.last) and Squash(c.name .. "-" .. c.last) end,
+	function(c) return Has(c.name, c.nrealm) and Squash(c.name .. "-" .. c.nrealm) end,
+	function(c) return Has(c.name, c.realm) and Squash(c.name .. "-" .. c.realm) end,
+}
+
+function U.Forms(c)
+	local out = {}
+	for i, f in ipairs(FORMS) do out[i] = f(c) or nil end
+	return out
+end
+
+-- match(s): the target's key for a source key, or nil. remap(s): s rewritten
+-- (unchanged when it is not a source key).
+function U.Mapper(src, dst)
+	local a, b, exact = U.Forms(src), U.Forms(dst), {}
+	for i = 1, #FORMS do
+		if a[i] and b[i] and a[i] ~= b[i] and not exact[a[i]] then exact[a[i]] = b[i] end
+	end
+	local function match(s)
+		if type(s) ~= "string" then return nil end
+		if exact[s] then return exact[s] end
+		local at = s:find("@", 1, true)
+		if at then
+			local left, right = s:sub(1, at - 1), s:sub(at + 1)
+			if exact[right] then return left .. "@" .. exact[right] end
+			if exact[left] then return exact[left] .. "@" .. right end
+		end
+		return nil
+	end
+	local function remap(s) return match(s) or s end
+	return match, remap
+end
+
+-- The source character's entries inside one saved table: { path, key, newKey,
+-- size }. Never descends through number keys (lists are history, not settings)
+-- nor into a found entry; looks at most at budget keys (huge saves stay quick).
+U.SCAN_BUDGET = 60000
+function U.Scan(root, match, maxDepth, budget)
+	local out, seen, path = {}, {}, {}
+	maxDepth = maxDepth or 5
+	budget = budget or U.SCAN_BUDGET
+	local function walk(t, depth)
+		if depth > maxDepth or seen[t] then return end
+		seen[t] = true
+		for k, v in pairs(t) do
+			budget = budget - 1
+			if budget < 0 then return end
+			if type(k) == "string" then
+				local nk = match(k)
+				if nk then
+					local p = {}
+					for i = 1, #path do p[i] = path[i] end
+					out[#out + 1] = { path = p, key = k, newKey = nk, size = U.Count(v, 50000) }
+				elseif type(v) == "table" then
+					path[#path + 1] = k
+					walk(v, depth + 1)
+					path[#path] = nil
+				end
+			end
+		end
+	end
+	if type(root) == "table" then walk(root, 1) end
+	table.sort(out, function(x, y)
+		local px, py = table.concat(x.path, "/"), table.concat(y.path, "/")
+		if px ~= py then return px < py end
+		return x.key < y.key
+	end)
+	return out
+end
+
+-- A per-character save, kept whole when small, else its small top-level parts.
+function U.Snap(v)
+	if type(v) ~= "table" then return { full = true, data = v, size = 1 } end
+	local n = U.Count(v, U.FULL_CAP + 1)
+	if n <= U.FULL_CAP then return { full = true, data = U.Copy(v), size = n } end
+	local data, dropped = {}, 0
+	for k, x in pairs(v) do
+		if type(x) ~= "table" then
+			data[k] = x
+		elseif U.Count(x, U.PART_CAP + 1) <= U.PART_CAP then
+			data[k] = U.Copy(x)
+		else
+			dropped = dropped + 1
+		end
+	end
+	return { full = false, data = data, size = U.Count(data), dropped = dropped }
+end
+
+-- Put a snapshot back: whole, or its parts over what the save holds now.
+function U.Restore(current, snap, remap)
+	if snap.full then return U.Copy(snap.data, remap) end
+	local out = type(current) == "table" and current or {}
+	for k, v in pairs(snap.data) do out[U.Copy(k, remap)] = U.Copy(v, remap) end
+	return out
+end
+
+-- Walk to a table by path (create: make missing tables).
+function U.Walk(root, path, create)
+	local t = root
+	for _, k in ipairs(path) do
+		if type(t) ~= "table" then return nil end
+		if type(t[k]) ~= "table" then
+			if not create then return nil end
+			t[k] = {}
+		end
+		t = t[k]
+	end
+	return type(t) == "table" and t or nil
+end
+
+function U.Split(list)
+	local out = {}
+	if type(list) ~= "string" then return out end
+	for name in list:gmatch("[^,%s]+") do out[#out + 1] = name end
+	return out
+end
+
+-- About how big, for people: "3 KB".
+function U.Size(nodes)
+	local kb = math.max(1, math.floor((nodes or 0) * 40 / 1024 + 0.5))
+	if kb >= 1024 then return string.format("%.1f MB", kb / 1024) end
+	return kb .. " KB"
+end
+
+-- "Today", "Yesterday", "5 d"
+function U.Ago(t, now)
+	if not t then return "" end
+	local days = math.floor((now - t) / 86400)
+	if days <= 0 then return "Today" end
+	if days == 1 then return "Yesterday" end
+	return days .. " d"
+end
+
+return U

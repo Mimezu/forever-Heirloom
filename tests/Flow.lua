@@ -1,0 +1,343 @@
+-- lua5.1 tests\Flow.lua  (from the addon folder)
+-- Three sessions against a mocked game: Alberich logs in and out; Celes, new,
+-- opens the window, brings everything, reloads; then the save of an addon that
+-- was off is finished.
+local pass, fail = 0, 0
+local function ok(cond, name)
+	if cond then pass = pass + 1 else fail = fail + 1; print("FAIL " .. name) end
+end
+
+local REAL = {}
+for k, v in pairs(_G) do REAL[k] = v end
+
+-- The "server": what each character has on Blizzard's side --------------------------------
+local server = {
+	["Player-1-AAA"] = {
+		layouts = { { layoutName = "Alberich Native", layoutType = 2, systems = { { system = 1 } } } },
+		active = 4, -- presets 1-2, Shared 3, Alberich Native 4
+		bindSet = 2, bindings = { { "MOVEFORWARD", "W" }, { "JUMP", "SPACE", "PAD1" } },
+		macros = { { name = "Mount", icon = 1, body = "/cast Horse" } },
+		actions = { [1] = { "spell", 6603 }, [2] = { "macro", 121 }, [3] = { "item", 6948 }, [4] = { "spell", 999 } },
+		chat = { { "General", 14, true, { "SAY", "GUILD" }, { "Trade", 2 } } },
+		cvars = { nameplateMaxDistance = "150", trackedQuests = "v21" },
+		addons = { TestAddon = true, OffAddon = true },
+	},
+	["Player-1-BBB"] = {
+		layouts = {}, active = 1, bindSet = 1, bindings = { { "MOVEFORWARD", "W" } }, macros = {},
+		actions = { [1] = { "spell", 6603 } }, chat = { { "General", 12, true, { "SAY" }, {} } },
+		cvars = {}, addons = { TestAddon = true },
+	},
+}
+local who = { ["Player-1-AAA"] = { "Alberich", "Noir", "PALADIN", "Dwarf", 36 },
+	["Player-1-BBB"] = { "Celes", "Aria", "PRIEST", "Human", 1 } }
+
+-- Mock frames ----------------------------------------------------------------------------
+local frames, timers, log = {}, {}, {}
+local M = {}
+local function Obj(parent)
+	local o = { _shown = true, _scripts = {}, _events = {}, _parent = parent, _enabled = true }
+	return setmetatable(o, { __index = function(_, k)
+		if M[k] then return M[k] end
+		if type(k) == "string" and k:match("^%u") then return function() end end
+	end })
+end
+function M:Show() self._shown = true end
+function M:Hide()
+	local was = self._shown
+	self._shown = false
+	if was and self._scripts.OnHide then self._scripts.OnHide(self) end
+end
+function M:SetShown(on) if on then self:Show() else self:Hide() end end
+function M:IsShown() return self._shown end
+function M:IsVisible() return self._shown end
+function M:SetScript(k, fn) self._scripts[k] = fn end
+function M:GetScript(k) return self._scripts[k] end
+function M:HookScript(k, fn) local old = self._scripts[k]; self._scripts[k] = function(...) if old then old(...) end fn(...) end end
+function M:RegisterEvent(e) self._events[e] = true end
+function M:UnregisterEvent(e) self._events[e] = nil end
+function M:IsEventRegistered(e) return self._events[e] end
+function M:CreateTexture() return Obj(self) end
+function M:CreateFontString() return Obj(self) end
+function M:CreateAnimationGroup() return Obj(self) end
+function M:GetStringWidth() return 40 end
+function M:SetText(t) self._text = t end
+function M:GetText() return self._text end
+function M:IsEnabled() return self._enabled end
+function M:SetEnabled(on) self._enabled = on and true or false end
+function M:Enable() self._enabled = true end
+function M:Disable() self._enabled = false end
+function M:GetFrameLevel() return 1 end
+function M:GetHeight() return 300 end
+function M:GetWidth() return 300 end
+function M:GetEffectiveScale() return 1 end
+function M:GetParent() return self._parent end
+function M:GetName() return self._name end
+function M:Click(button) if self._scripts.OnClick then self._scripts.OnClick(self, button or "LeftButton") end end
+function M:GetNumPoints() return 0 end
+function M:GetChildren() return end
+function M:GetRegions() return end
+
+local G = setmetatable({}, { __index = _G })
+local function Fire(event, ...)
+	for _, f in ipairs(frames) do
+		if f._events[event] and f._scripts.OnEvent then f._scripts.OnEvent(f, event, ...) end
+	end
+end
+local function RunTimers()
+	while #timers > 0 do
+		local list = timers; timers = {}
+		for _, fn in ipairs(list) do fn() end
+	end
+end
+
+-- The game API for one character ------------------------------------------------------------
+local function Game(guid, loaded)
+	local s = server[guid]
+	local w = who[guid]
+	local cursor
+	local api = {}
+	api.UnitGUID = function() return guid end
+	api.UnitFullName = function() return w[1], w[2] end
+	api.UnitName = function() return w[1] end
+	api.UnitClass = function() return w[3], w[3] end
+	api.UnitRace = function() return w[4] end
+	api.UnitLevel = function() return w[5] end
+	api.UnitFactionGroup = function() return "Alliance" end
+	api.GetRealmName = function() return "R" end
+	api.GetNormalizedRealmName = function() return "R" end
+	api.time = os.time
+	api.issecretvalue = nil
+	api.Enum = { EditModeLayoutType = { Preset = 0, Account = 1, Character = 2 }, ConsoleCommandType = { Cvar = 0 } }
+	api.EditModePresetLayoutManager = { GetCopyOfPresetLayouts = function() return { { layoutName = "Modern" }, { layoutName = "Classic" } } end }
+	api.C_EditMode = {
+		GetLayouts = function()
+			local l = { { layoutName = "Shared", layoutType = 1, systems = {} } }
+			for _, x in ipairs(s.layouts) do l[#l + 1] = x end
+			return { layouts = l, activeLayout = s.active }
+		end,
+		SaveLayouts = function(data)
+			s.layouts = {}
+			for _, x in ipairs(data.layouts) do if x.layoutType == 2 then s.layouts[#s.layouts + 1] = x end end
+			s.active = data.activeLayout
+		end,
+	}
+	api.GetNumBindings = function() return #s.bindings end
+	api.GetBinding = function(i) local b = s.bindings[i]; return b[1], "cat", select(2, unpack(b)) end
+	api.GetCurrentBindingSet = function() return s.bindSet end
+	api.SetBinding = function(key, command)
+		for _, b in ipairs(s.bindings) do for j = #b, 2, -1 do if b[j] == key then table.remove(b, j) end end end
+		if command then
+			local found
+			for _, b in ipairs(s.bindings) do if b[1] == command then found = b end end
+			if not found then found = { command }; s.bindings[#s.bindings + 1] = found end
+			found[#found + 1] = key
+		end
+		return true
+	end
+	api.SaveBindings = function(set) s.bindSet = set end
+	api.LoadBindings = function() end
+	api.ACCOUNT_BINDINGS, api.CHARACTER_BINDINGS = 1, 2
+	api.GetMacroInfo = function(i) local m = s.macros[i - 120]; if m then return m.name, m.icon, m.body end end
+	api.GetMacroIndexByName = function(n) for i, m in ipairs(s.macros) do if m.name == n then return 120 + i end end return 0 end
+	api.CreateMacro = function(n, icon, body, per) s.macros[#s.macros + 1] = { name = n, icon = icon, body = body }; return 120 + #s.macros end
+	api.PickupMacro = function(i) cursor = { "macro", i } end
+	api.HasAction = function(slot) return s.actions[slot] ~= nil end
+	api.GetActionInfo = function(slot) local a = s.actions[slot]; return a[1], a[2] end
+	api.ClearCursor = function() cursor = nil end
+	api.GetCursorInfo = function() return cursor and cursor[1] end
+	api.PlaceAction = function(slot) s.actions[slot] = cursor end
+	api.IsPlayerSpell = function(id) return id == 6603 end
+	api.C_Spell = { PickupSpell = function(id) cursor = { "spell", id } end }
+	api.C_Item = { PickupItem = function(id) cursor = { "item", id } end }
+	api.GetChatWindowInfo = function(i)
+		local c = s.chat[i]
+		if c then return c[1], c[2], 0, 0, 0, 1, c[3], false, true end
+		return "", 12, 0, 0, 0, 1, false, false, false
+	end
+	api.GetChatWindowMessages = function(i) local c = s.chat[i]; if c then return unpack(c[4]) end end
+	api.GetChatWindowChannels = function(i) local c = s.chat[i]; if c then return unpack(c[5]) end end
+	api.NUM_CHAT_WINDOWS = 3
+	local chat1 = { RemoveAllMessageGroups = function() s.chat[1][4] = {} end,
+		AddMessageGroup = function(_, g) table.insert(s.chat[1][4], g) end,
+		RemoveAllChannels = function() s.chat[1][5] = {} end,
+		AddChannel = function(_, c) table.insert(s.chat[1][5], c); table.insert(s.chat[1][5], 1) end }
+	api.ChatFrame1 = chat1
+	api.FCF_SetWindowName = function(_, n) s.chat[1][1] = n end
+	api.FCF_SetChatWindowFontSize = function(_, _, size) s.chat[1][2] = size end
+	api.C_Console = { GetAllCommands = function()
+		return { { command = "nameplateMaxDistance", commandType = 0 }, { command = "trackedQuests", commandType = 0 },
+			{ command = "accountThing", commandType = 0 } } end }
+	api.C_CVar = { GetCVarInfo = function(n)
+		local v = s.cvars[n] or "0"
+		return v, "0", n == "accountThing", n ~= "accountThing", false, false, false end }
+	api.GetCVar = function(n) return s.cvars[n] or "0" end
+	api.SetCVar = function(n, v) s.cvars[n] = v; return true end
+	local list = { "Heirloom", "TestAddon", "OffAddon" }
+	local meta = { TestAddon = { SavedVariables = "TestAddonDB", SavedVariablesPerCharacter = "TestAddonCharDB" },
+		OffAddon = { SavedVariablesPerCharacter = "OffAddonCharDB" }, Heirloom = { SavedVariables = "HeirloomDB" } }
+	api.C_AddOns = {
+		GetNumAddOns = function() return #list end,
+		GetAddOnInfo = function(i) return list[i], list[i] end,
+		GetAddOnEnableState = function(n) return (n == "Heirloom" or s.addons[n]) and 2 or 0 end,
+		IsAddOnLoaded = function(n) return loaded[n] or false end,
+		GetAddOnMetadata = function(n, k) return meta[n] and meta[n][k] end,
+		EnableAddOn = function(n) s.addons[n] = true end,
+		DisableAddOn = function(n) s.addons[n] = nil end,
+	}
+	api.CreateFrame = function(_, name, parent)
+		local f = Obj(parent)
+		f._name = name
+		frames[#frames + 1] = f
+		if name then G[name] = f end
+		return f
+	end
+	api.UIParent = Obj()
+	api.C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end, NewTicker = function() return Obj() end }
+	api.InCombatLockdown = function() return false end
+	api.ReloadUI = function() log.reloaded = true end
+	api.PlaySound = function() end
+	api.SOUNDKIT = {}
+	api.UISpecialFrames = {}
+	api.SlashCmdList = {}
+	api.tinsert = table.insert
+	api.RAID_CLASS_COLORS = { PALADIN = { r = 0.96, g = 0.55, b = 0.73 }, PRIEST = { r = 1, g = 1, b = 1 } }
+	api.STANDARD_TEXT_FONT = "Fonts\\FRIZQT__.TTF"
+	api.hooksecurefunc = function() end
+	api.print = function(...) log.printed = table.concat({ ... }, " ") end
+	api.GetTime = os.clock
+	api.IsGamePadCursorControlEnabled = function() return false end
+	api.C_GamePad = { IsEnabled = function() return false end }
+	return api
+end
+
+local saved = { account = {}, perChar = {} }
+
+local function Session(guid, loaded, perCharStart)
+	for k in pairs(G) do G[k] = nil end
+	frames, timers = {}, {}
+	for k, v in pairs(Game(guid, loaded)) do G[k] = v end
+	G._G = G
+	-- saved variables
+	G.HeirloomDB = saved.account.HeirloomDB
+	G.TestAddonDB = saved.account.TestAddonDB or { profileKeys = {}, chars = {} }
+	local pc = saved.perChar[guid] or perCharStart or {}
+	for k, v in pairs(pc) do G[k] = v end
+	local ns = {}
+	for _, file in ipairs({ "MimezuPad.lua", "Util.lua", "Known.lua", "Snapshot.lua", "Catalog.lua", "Apply.lua", "UI.lua", "Core.lua" }) do
+		local chunk = assert(loadfile(file))
+		setfenv(chunk, G)
+		local good, err = pcall(chunk, "Heirloom", ns)
+		if not good then print("load " .. file .. ": " .. tostring(err)); fail = fail + 1 end
+	end
+	Fire("ADDON_LOADED", "Heirloom")
+	Fire("PLAYER_ENTERING_WORLD")
+	RunTimers()
+	return ns
+end
+
+local function Logout(guid)
+	Fire("PLAYER_LOGOUT")
+	saved.account.HeirloomDB = G.HeirloomDB
+	saved.account.TestAddonDB = G.TestAddonDB
+	saved.perChar[guid] = { TestAddonCharDB = G.TestAddonCharDB, OffAddonCharDB = G.OffAddonCharDB }
+end
+
+-- 1. Alberich plays, with his own settings ---------------------------------------------------
+saved.account.TestAddonDB = { profileKeys = { ["Alberich - R"] = "Alberich - R" },
+	profiles = { ["Alberich - R"] = { scale = 1.2 } }, chars = { ["Player-1-AAA"] = { x = 1 } }, log = { { who = "Alberich-Noir" } } }
+local ns = Session("Player-1-AAA", { Heirloom = true, TestAddon = true, OffAddon = true },
+	{ TestAddonCharDB = { opt = "alb" }, OffAddonCharDB = { off = "alb" } })
+local db = G.HeirloomDB
+local alb = db.chars["Player-1-AAA"]
+ok(alb and alb.name == "Alberich" and alb.last == "Noir", "snapshot who")
+ok(alb.game.editMode and alb.game.editMode.layouts[1].layoutName == "Alberich Native", "snapshot edit mode")
+ok(alb.game.editMode.active and alb.game.editMode.active.name == "Alberich Native" and alb.game.editMode.active.character, "snapshot active")
+ok(#alb.game.bindings.list == 2 and alb.game.bindings.set == 2, "snapshot bindings")
+ok(alb.game.macros[1].name == "Mount", "snapshot macros")
+ok(alb.game.actions.slots[2].name == "Mount" and alb.game.actions.count == 4, "snapshot actions")
+ok(alb.game.chat[1].groups[2] == "GUILD" and alb.game.chat[1].channels[1] == "Trade", "snapshot chat")
+ok(alb.game.options.nameplateMaxDistance == "150" and not alb.game.options.trackedQuests and not alb.game.options.accountThing, "snapshot options")
+ok(alb.addons.on.TestAddon and alb.addons.on.OffAddon, "snapshot addon list")
+ok(alb.saves.TestAddon.TestAddonCharDB.data.opt == "alb", "snapshot per-char save")
+ok(not G.HeirloomFrame or not G.HeirloomFrame:IsShown(), "no window for an old character")
+Logout("Player-1-AAA")
+
+-- 2. Celes, new, without OffAddon loaded --------------------------------------------------------
+log = {}
+ns = Session("Player-1-BBB", { Heirloom = true, TestAddon = true }, { TestAddonCharDB = { opt = "fresh" } })
+local win, confirm, rows, cards, state = ns.UI.Parts()
+ok(win and win:IsShown(), "window opens on a new character")
+ok(state.src == "Player-1-AAA", "source is Alberich")
+ok(cards[1]:IsShown() and cards[1].guid == "Player-1-AAA", "card")
+local n = ns.UI.Count()
+ok(n == 9, "preselected count " .. n) -- 6 game + list + TestAddon + OffAddon
+-- the row model: head, 6 game, head, list, 2 addons
+ok(rows[1].model.kind == "head" and rows[2].model.ref.label == "Edit Mode", "rows")
+local addonRow
+for _, row in ipairs(rows) do if row.model and row.model.kind == "addon" and row.model.ref.name == "TestAddon" then addonRow = row end end
+ok(addonRow ~= nil, "addon row")
+-- expand and collapse
+addonRow.expand:Click()
+local parts = 0
+for _, row in ipairs(rows) do if row.model and row.model.kind == "part" then parts = parts + 1 end end
+ok(parts == 2, "parts shown " .. parts) -- the list ends at the window's 13 rows
+ok(#addonRow.model.ref.parts == 4, "TestAddon parts") -- per-char, chars, profileKeys, profiles
+-- untick and tick a part
+local partRow
+for _, row in ipairs(rows) do if row.model and row.model.kind == "part" then partRow = row; break end end
+partRow:Click()
+ok(ns.UI.Count() == 9, "count by addon still 9")
+partRow:Click()
+-- pad edge moves (down from the last game row skips the head)
+if rows[7].padEdge then
+	local moved = rows[7].padEdge("down")
+	ok(moved, "pad edge down")
+end
+-- bring
+win.bring:Click()
+ok(confirm:IsShown(), "confirm shown")
+ok(confirm.title:GetText() == "Bring 9", "confirm title " .. tostring(confirm.title:GetText()))
+confirm.go:Click()
+ok(log.reloaded, "reloaded")
+local cel = server["Player-1-BBB"]
+ok(cel.layouts[1] and cel.layouts[1].layoutName == "Celes Native", "edit mode renamed")
+ok(cel.active == 2 + 2, "active layout (2 presets + shared + Celes Native)")
+ok(cel.bindSet == 2, "bindings character set")
+local jump
+for _, b in ipairs(cel.bindings) do if b[1] == "JUMP" then jump = b end end
+ok(jump and jump[2] == "SPACE" and jump[3] == "PAD1", "bindings copied")
+ok(cel.macros[1] and cel.macros[1].name == "Mount", "macro made")
+ok(cel.actions[2] and cel.actions[2][1] == "macro" and cel.actions[3][1] == "item" and cel.actions[4] == nil, "actions placed, unknown spell skipped")
+ok(cel.chat[1][2] == 14 and cel.chat[1][4][2] == "GUILD" and cel.chat[1][5][1] == "Trade", "chat")
+ok(cel.cvars.nameplateMaxDistance == "150", "options")
+ok(cel.addons.OffAddon, "addon list enabled OffAddon")
+Logout("Player-1-BBB")
+local acc = saved.account.TestAddonDB
+ok(acc.chars["Player-1-BBB"] and acc.chars["Player-1-BBB"].x == 1, "keyed entry copied")
+ok(acc.profileKeys["Celes - R"] == "Celes - R", "profile key remapped")
+ok(acc.profiles["Celes - R"] and acc.profiles["Celes - R"].scale == 1.2, "profile copied")
+ok(acc.profiles["Alberich - R"].scale == 1.2 and acc.chars["Player-1-AAA"].x == 1, "source untouched")
+ok(#acc.log == 1, "lists untouched")
+ok(saved.perChar["Player-1-BBB"].TestAddonCharDB.opt == "alb", "per-char save written")
+ok(saved.account.HeirloomDB.pending["Player-1-BBB"] and #saved.account.HeirloomDB.pending["Player-1-BBB"] == 1, "OffAddon save waits")
+
+-- 3. Celes after the reload: OffAddon now loaded; the window offers Finish ---------------------
+log = {}
+ns = Session("Player-1-BBB", { Heirloom = true, TestAddon = true, OffAddon = true })
+win, confirm = ns.UI.Parts()
+ok(log.printed and log.printed:find("9 brought"), "told what came: " .. tostring(log.printed))
+ok(win and win:IsShown() and confirm:IsShown() and confirm.go.text:GetText() == "Finish", "finish offered")
+confirm.go:Click()
+ok(log.reloaded, "finish reloads")
+Logout("Player-1-BBB")
+ok(saved.perChar["Player-1-BBB"].OffAddonCharDB and saved.perChar["Player-1-BBB"].OffAddonCharDB.off == "alb", "OffAddon save finished")
+ok(saved.account.HeirloomDB.pending["Player-1-BBB"] == nil, "nothing pending")
+
+-- 4. Alberich again: no window, Celes now listed --------------------------------------------------
+ns = Session("Player-1-AAA", { Heirloom = true, TestAddon = true, OffAddon = true })
+win = ns.UI.Parts()
+ok(not win, "no window for Alberich")
+ok(G.HeirloomDB.chars["Player-1-BBB"].name == "Celes", "Celes kept")
+
+print(("Flow: %d passed, %d failed"):format(pass, fail))
+os.exit(fail == 0 and 0 or 1)

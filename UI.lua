@@ -20,7 +20,7 @@ local TEXT = { 0.93, 0.90, 0.84 }
 local DIM = { 0.60, 0.57, 0.52 }
 
 local win, rows, cards, confirm, pad = nil, {}, {}, nil, nil
-local state = { src = nil, picks = {}, expanded = {}, offset = 0, cardOffset = 0, cats = {}, others = {} }
+local state = { src = nil, picks = {}, expanded = {}, offset = 0, cardOffset = 0, cats = {}, others = {}, share = false }
 local model = {}
 local me
 
@@ -450,6 +450,31 @@ end
 -- Confirm ------------------------------------------------------------------------------------
 local LINES = 12
 
+-- A picked part that is a named profile (copied or shared)
+local function PicksProfiles()
+	for id, guid in pairs(state.picks) do
+		local cat = state.cats[guid]
+		local part = cat and cat.byId[id]
+		if part and part.clone then return true end
+	end
+	return false
+end
+
+-- The Edit Mode source whose active layout has no mode yet (kept by 0.1): its name
+local function LegacyLayout()
+	local guid = state.picks["g:editMode"]
+	local c = guid and DB().chars[guid]
+	local v = c and c.game and c.game.editMode
+	if type(v) == "table" and v.active and (type(v.activeBy) ~= "table" or next(v.activeBy) == nil) then
+		return c.name
+	end
+end
+
+local function PaintShare()
+	confirm.share.text:SetText(state.share and "Profiles: Shared" or "Profiles: Own copy")
+	confirm.share:SetSize(confirm.share.text:GetStringWidth() + 12, 20)
+end
+
 local function ShowConfirm(finish)
 	local list = finish and {} or Chosen()
 	confirm.finish = finish
@@ -480,8 +505,14 @@ local function ShowConfirm(finish)
 		confirm.go.text:SetText("Bring")
 		confirm.back.text:SetText("Back")
 	end
+	local profiles = not finish and PicksProfiles()
+	local legacy = not finish and LegacyLayout()
+	confirm.share:SetShown(profiles and true or false)
+	if profiles then PaintShare() end
+	confirm.hint:SetShown(legacy and true or false)
+	if legacy then confirm.hint:SetText("Layout per mode: log in on " .. legacy .. " once") end
 	local shown = finish and 1 or math.min(#list, LINES)
-	confirm.card:SetHeight(150 + shown * 20)
+	confirm.card:SetHeight(150 + shown * 20 + (profiles and 30 or 0) + (legacy and 18 or 0))
 	confirm:Show()
 	Play("IG_MAINMENU_OPEN")
 	if pad then pad:Rescope(confirm.go) end
@@ -493,7 +524,7 @@ local function Go()
 		ReloadUI()
 		return
 	end
-	if A.Bring(DB(), state.picks, state.cats, RealmOf) then
+	if A.Bring(DB(), state.picks, state.cats, RealmOf, state.share) then
 		Play("IG_BACKPACK_OPEN")
 		ReloadUI()
 	end
@@ -732,6 +763,16 @@ local function Build()
 	end
 	confirm.note = Text(card, 11, DIM)
 	confirm.note:SetPoint("BOTTOM", 0, 60)
+	confirm.hint = Text(card, 11, DIM)
+	confirm.hint:SetPoint("BOTTOM", confirm.note, "TOP", 0, 6)
+	-- Own copy (default) or Shared: named profiles (GPC, AceDB)
+	confirm.share = TextButton(card, "Profiles: Own copy")
+	confirm.share:SetPoint("BOTTOM", 0, 94)
+	confirm.share:SetScript("OnClick", function()
+		state.share = not state.share
+		PaintShare()
+		Play(state.share and "IG_MAINMENU_OPTION_CHECKBOX_OFF" or "IG_MAINMENU_OPTION_CHECKBOX_ON")
+	end)
 	confirm.go = Button(card, "Bring", true, 150)
 	confirm.go:SetPoint("BOTTOMRIGHT", card, "BOTTOM", -6, 16)
 	confirm.go:SetScript("OnClick", Go)

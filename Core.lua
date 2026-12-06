@@ -56,11 +56,14 @@ local function AfterLogin()
 	logout:SetScript("OnEvent", function() pcall(S.Take, db, true, true) end)
 
 	-- Edit Mode changes: keep the active layout of the mode in use
-	if C_EditMode and hooksecurefunc then
-		hooksecurefunc(C_EditMode, "SetActiveLayout", function()
-			C_Timer.After(1, function() pcall(S.Take, db, false) end)
-		end)
-	end
+	local function Retake() C_Timer.After(1, function() pcall(S.Take, db, false) end) end
+	if C_EditMode and hooksecurefunc then hooksecurefunc(C_EditMode, "SetActiveLayout", Retake) end
+	-- (and the input mode switching: each mode keeps its own active layout)
+	local modes = CreateFrame("Frame")
+	for _, e in ipairs({ "GAME_PAD_ACTIVE_CHANGED", "EDIT_MODE_LAYOUTS_UPDATED" }) do pcall(modes.RegisterEvent, modes, e) end
+	modes:SetScript("OnEvent", function()
+		if S.Style() ~= S.lastStyle then Retake() end
+	end)
 	Watch(me)
 
 	local brought = db.brought[me.guid]

@@ -4,7 +4,7 @@
 --   (copied by Snapshot) and the character's entries in its account save
 --   (found live by key, U.Scan).
 local _, ns = ...
-local U = ns.U
+local U, R = ns.U, ns.R
 local C = {}
 ns.C = C
 
@@ -15,7 +15,7 @@ C.DATA = {
 	Auctionator = true, CompanionJournal = true, ForeverDungeonJournal = true, ForeverProfiteer = true,
 	LoreForever = true, Mastercraft = true, Narcissus = true, RunLog = true, social_diary = true,
 	SpokenContributions = true, Spoken_Bosses = true, Spoken_Places = true, Spoken_Readables = true,
-	TenMinuteGoblin = true, WardrobeTimeCapsule = true, WaylaidCost = true, ForeverLevelingBiS = true,
+	TenMinuteGoblin = true, WaylaidCost = true, ForeverLevelingBiS = true,
 	Details_DataStorage = true, ImprovedForever = true, ForeverRestore = true,
 }
 
@@ -37,7 +37,7 @@ local function Detail(key, g)
 	local v = g and g[key]
 	if v == nil then return nil end
 	if key == "editMode" then
-		local by = v.activeBy or { kbm = v.active }
+		local by = v.activeBy or {}
 		local shown = by.pad or by.kbm
 		if shown and shown.name then return shown.name end
 		return #v.layouts > 0 and (#v.layouts .. " layouts") or nil
@@ -63,6 +63,7 @@ function C.Plain(title)
 end
 
 local function PartLabel(part)
+	if part.label then return part.label end
 	if part.kind == "pc" then return "Character" end
 	local at = part.key:find("@", 1, true)
 	if at then return part.key:sub(1, at - 1) end
@@ -89,7 +90,8 @@ function C.Build(src, me, addons, saves)
 
 	local match = U.Mapper(src, me)
 	for _, a in ipairs(addons) do
-		if a.name ~= "Heirloom" then
+		-- (data addons are never offered: docs/SHARED-VS-OWN.md)
+		if a.name ~= "Heirloom" and not R.Refused(a.name) then
 			local parts = {}
 			local snaps = src.saves and src.saves[a.name]
 			if snaps then
@@ -97,7 +99,11 @@ function C.Build(src, me, addons, saves)
 				for sv in pairs(snaps) do names[#names + 1] = sv end
 				table.sort(names)
 				for _, sv in ipairs(names) do
-					parts[#parts + 1] = { kind = "pc", sv = sv, size = snaps[sv].size or 0, full = snaps[sv].full }
+					local size = not R.Dropped(a.name, { sv }, src, me)
+						and R.Size(a.name, { sv }, snaps[sv].data, src, me) or 0
+					if size > 0 then
+						parts[#parts + 1] = { kind = "pc", sv = sv, size = size, full = snaps[sv].full }
+					end
 				end
 			end
 			if a.loaded and saves then
@@ -106,11 +112,27 @@ function C.Build(src, me, addons, saves)
 				for sv in pairs(tables) do names[#names + 1] = sv end
 				table.sort(names)
 				for _, sv in ipairs(names) do
-					for _, found in ipairs(U.Scan(tables[sv], match)) do
+					local root = tables[sv]
+					local ace = R.IsAceDB(root)
+					for _, found in ipairs(U.Scan(root, match)) do
 						found.kind, found.sv = "key", sv
-						parts[#parts + 1] = found
+						local at = #found.path == 1 and found.path[1]
+						local full = { sv }
+						for _, k in ipairs(found.path) do full[#full + 1] = k end
+						full[#full + 1] = found.key
+						if ace and at == "profileKeys" then
+							-- (cloned or shared at Bring: R.AceClone)
+							found.kind, found.label, found.clone = "acedb", "Profile", true
+							parts[#parts + 1] = found
+						elseif not (ace and at == "profiles") and not R.Dropped(a.name, full, src, me) then
+							local parent = U.Walk(root, found.path, false)
+							found.size = R.Size(a.name, full, parent and parent[found.key], src, me)
+							if found.size > 0 then parts[#parts + 1] = found end
+						end
 					end
 				end
+				local gpc = a.name == "GamepadCompanion" and R.GpcPart(tables, src, me)
+				if gpc then parts[#parts + 1] = gpc end
 			end
 			if #parts > 0 then
 				local entry = { id = "addon:" .. a.name, name = a.name, label = C.Plain(a.title or a.name),
@@ -120,7 +142,7 @@ function C.Build(src, me, addons, saves)
 						.. table.concat(part.path or {}, "/") .. ":" .. (part.key or "")
 					part.addon = a.name
 					part.label = PartLabel(part)
-					part.default = C.SETTINGS[part.sv]
+					part.default = C.SETTINGS[part.sv] or part.clone
 						or ((part.size or 0) <= U.DEFAULT_CAP and not C.DATA[a.name])
 					entry.size = entry.size + (part.size or 0)
 					cat.byId[part.id] = part

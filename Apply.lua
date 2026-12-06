@@ -5,7 +5,7 @@
 -- follows loads them. A save of an addon that is not loaded yet waits in
 -- HeirloomDB.pending for the next reload.
 local _, ns = ...
-local U, S = ns.U, ns.S
+local U, S, R = ns.U, ns.S, ns.R
 local Safe = ns.Safe
 local A = {}
 ns.A = A
@@ -92,7 +92,7 @@ function A.editMode(v, src, me)
 	if not pcall(C_EditMode.SaveLayouts, data) then return false end
 
 	local by = {}
-	for k, info in pairs(v.activeBy or { kbm = v.active }) do by[k] = info end
+	for k, info in pairs(v.activeBy or {}) do by[k] = info end
 	by.pad = by.pad or CompanionPad(src)
 	local function Mapped(info)
 		if not info then return nil end
@@ -252,21 +252,39 @@ function A.list(v, me)
 end
 
 -- Addon saves (at logout) -----------------------------------------------------------------------
--- job: { kind = "pc"|"key", addon, sv, src = guid, path, key, newKey }
+-- job: { kind = "pc"|"key"|"acedb"|"gpc", addon, sv, src = guid, path, key, newKey, share }
+-- Only what is copied is rewritten for the new character (remap); the recipes
+-- (Recipes.lua) leave out data, and the new character keeps its own there.
 function A.WriteSave(job, db, me)
 	local src = job.from or db.chars[job.src]
 	if not src then return false end
-	local _, remap = U.Mapper(src, job.to or me, job.renames)
+	local to = job.to or me
+	local _, remap = U.Mapper(src, to, job.renames)
 	if job.kind == "pc" then
 		local snap = src.saves and src.saves[job.addon] and src.saves[job.addon][job.sv]
-		if not snap then return false end
-		_G[job.sv] = U.Restore(rawget(_G, job.sv), snap, remap)
+		if not snap or R.Dropped(job.addon, { job.sv }, src, to) then return false end
+		local current = rawget(_G, job.sv)
+		local data = R.Shape(job.addon, { job.sv }, snap.data, current, src, to, remap)
+		if data == nil then return false end
+		if snap.full or type(current) ~= "table" or type(data) ~= "table" then
+			_G[job.sv] = data
+		else
+			for k, v in pairs(data) do current[k] = v end
+		end
 		return true
 	end
 	local root = rawget(_G, job.sv)
+	if job.kind == "gpc" then return R.GpcClone(root, job, src, to, remap) end
+	if job.kind == "acedb" then return R.AceClone(root, job, src, to, remap) end
 	local parent = U.Walk(root, job.path, false)
 	if not parent or parent[job.key] == nil then return false end
-	parent[job.newKey] = U.Copy(parent[job.key], remap)
+	local full = { job.sv }
+	for _, k in ipairs(job.path) do full[#full + 1] = k end
+	full[#full + 1] = job.key
+	if R.Dropped(job.addon, full, src, to) then return false end
+	local data = R.Shape(job.addon, full, parent[job.key], parent[job.newKey], src, to, remap)
+	if data == nil then return false end
+	parent[job.newKey] = data
 	return true
 end
 
@@ -289,7 +307,8 @@ end
 local GAME_ORDER = { "macros", "actions", "bindings", "editMode", "chat", "options", "minimap" }
 
 -- realmOf(guid): the realm to fill in for that source (Forever gives blank ones)
-function A.Bring(db, picks, cats, realmOf)
+-- share: named profiles point at the source's instead of a copy of their own
+function A.Bring(db, picks, cats, realmOf, share)
 	local me = Me()
 	if not me or InCombatLockdown() then return false end
 	local renames = {}
@@ -316,6 +335,7 @@ function A.Bring(db, picks, cats, realmOf)
 			local realm = realmOf and realmOf(srcGuid)
 			jobs[#jobs + 1] = { kind = part.kind, addon = part.addon, sv = part.sv, src = srcGuid,
 				path = part.path, key = part.key, newKey = part.newKey, renames = renames[srcGuid],
+				share = (share and part.clone) and true or nil,
 				from = U.WithRealm(db.chars[srcGuid], realm), to = U.WithRealm(me, realm) }
 		end
 	end

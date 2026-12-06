@@ -97,6 +97,42 @@ copied pointer).
    - BindCards: `CopyCharacterSetFrom`.
    - GPC: clone controls and feel.
 
+### Done in 0.3.0
+
+- `Recipes.lua`: per addon `refuse`, `never`, `only`, `classBound`,
+  `factionBound`; migration marks (`Migrat`, `Done@`) and identity fields
+  (name, persona, race, alias, key, uniqueName, guid) never come. The new
+  character keeps its own value wherever something is left out.
+- Refused: TenMinuteGoblin, CompanionJournal. Never: FloatingMapCharDB,
+  GearGlance `sellItems`, BindCards backup / gamepad storage / `lastCardID` /
+  other classes' `classProfileIds`, ForeverNames `fadeCharacters` /
+  `hideAllSaved`, Halo `fishing`, Spoken_Quests `hasSeenGossipForNPC`,
+  ForeverGear `ignoredGear`, RPVoice name / persona / race, Narcissus
+  `PlayerAlias`, LevelingBiS `key`, Plumber `TransmogRestoreLastOutfit`.
+- Only: WTC album `auto`; Details `active_profile` + announce and plain
+  options; OpenMap `unexplored`, `unexploredOwn`, `cvars`; ForeverGear
+  alt-gear `profile`.
+- Class-bound: ForeverGear `activeProfile@`, alt-gear profile,
+  `equipmentSetProfiles`; Resonance `characters` entry. Faction-bound: the
+  mechanism is there, no entries yet (flights are never copied anyway).
+- GPC: its saves and `profiles` are never copied directly. The source's
+  `use` entry (by `guid`, else `Name-`) is cloned to new Controls and Feel
+  profiles named after the new character (free name), without history, and
+  across classes without `spell:` keys, stance bar, slot macros and Feel
+  spells. `use["Name-<realm>"]` points at them with the new GUID.
+- AceDB (`profileKeys` + `profiles`): a key's profile is cloned under
+  "Name - rest" (old beta key too) or "Name - Realm", and the new keys point
+  at the clone. The confirm card's **Profiles: Shared** points at the
+  source's profiles instead (GPC and AceDB).
+- Rewriting stays inside the copied subtree (tested with a CJ-like
+  `uniqueName` outside it).
+- Edit Mode: a 0.1 snapshot's `active` (no mode) is no longer guessed as the
+  keyboard layout; it waits for the source's next login, and the confirm
+  card says so. The active layout is retaken when the input mode changes and
+  at logout while the UI is still in the same mode.
+- Out of scope: Halo owned rings, the BindCards character set, TMG's
+  account settings.
+
 ## Smaller addon fixes found
 
 - **TMG:** stamp the GUID on each `chars` record. Key `houses` and

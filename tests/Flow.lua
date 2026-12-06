@@ -246,7 +246,7 @@ local function Session(guid, loaded, perCharStart)
 	local pc = saved.perChar[guid] or perCharStart or {}
 	for k, v in pairs(pc) do G[k] = v end
 	local ns = {}
-	for _, file in ipairs({ "MimezuPad.lua", "Util.lua", "Known.lua", "Snapshot.lua", "Catalog.lua", "Apply.lua", "UI.lua", "Core.lua" }) do
+	for _, file in ipairs({ "MimezuPad.lua", "Util.lua", "Known.lua", "Snapshot.lua", "Recipes.lua", "Catalog.lua", "Apply.lua", "UI.lua", "Core.lua" }) do
 		local chunk = assert(loadfile(file))
 		setfenv(chunk, G)
 		local good, err = pcall(chunk, "Heirloom", ns)
@@ -268,7 +268,9 @@ end
 -- 1. Alberich plays, with his own settings ---------------------------------------------------
 saved.account.TestAddonDB = { profileKeys = { ["Alberich - R"] = "Alberich - R", ["Alberich - "] = "Default" },
 	profiles = { ["Alberich - R"] = { scale = 1.2 } }, chars = { ["Player-1-AAA"] = { x = 1 } }, log = { { who = "Alberich-Noir" } },
-	use = { ["Alberich-R"] = { feel = "Alberich" } } }
+	use = { ["Alberich-R"] = { feel = "Alberich" } },
+	-- (like CompanionJournal: a book keyed by the character, and its name stored elsewhere)
+	books = { ["alberich-noir"] = { pages = 3, owner = "alberich-noir" } }, meta = { uniqueName = "alberich-noir" } }
 local ns = Session("Player-1-AAA", { Heirloom = true, TestAddon = true, OffAddon = true },
 	{ TestAddonCharDB = { opt = "alb" }, OffAddonCharDB = { off = "alb" } })
 local db = G.HeirloomDB
@@ -311,7 +313,7 @@ addonRow.expand:Click()
 local parts = 0
 for _, row in ipairs(rows) do if row.model and row.model.kind == "part" then parts = parts + 1 end end
 ok(parts == 1, "parts shown " .. parts) -- the list ends at the window's 13 rows
-ok(#addonRow.model.ref.parts == 6, "TestAddon parts " .. #addonRow.model.ref.parts) -- per-char, chars, 2 profileKeys, profiles, use
+ok(#addonRow.model.ref.parts == 6, "TestAddon parts " .. #addonRow.model.ref.parts) -- per-char, books, chars, 2 profileKeys, use (profiles: cloned)
 -- untick and tick a part
 local partRow
 for _, row in ipairs(rows) do if row.model and row.model.kind == "part" then partRow = row; break end end
@@ -327,6 +329,12 @@ end
 win.bring:Click()
 ok(confirm:IsShown(), "confirm shown")
 ok(confirm.title:GetText() == "Bring 10", "confirm title " .. tostring(confirm.title:GetText()))
+ok(confirm.share:IsShown() and confirm.share.text:GetText() == "Profiles: Own copy", "profiles: own copy by default")
+confirm.share:Click()
+ok(confirm.share.text:GetText() == "Profiles: Shared" and state.share, "profiles: shared")
+confirm.share:Click()
+ok(not state.share, "profiles: own copy again")
+ok(not confirm.hint:IsShown(), "no legacy layout note")
 confirm.go:Click()
 ok(log.reloaded, "reloaded")
 local cel = server["Player-1-BBB"]
@@ -354,6 +362,9 @@ ok(acc.profileKeys["Celes - "] == "Default", "blank-realm key copied")
 ok(acc.use["Celes-R"] and acc.use["Celes-R"].feel == "Alberich", "Name-Realm key with the inferred realm")
 ok(acc.profiles["Alberich - R"].scale == 1.2 and acc.chars["Player-1-AAA"].x == 1, "source untouched")
 ok(#acc.log == 1, "lists untouched")
+ok(acc.books["celes-aria"] and acc.books["celes-aria"].owner == "celes-aria", "copied entry rewritten inside")
+ok(acc.books["alberich-noir"].owner == "alberich-noir", "source entry untouched")
+ok(acc.meta.uniqueName == "alberich-noir", "outside the copied entry: never rewritten")
 ok(saved.perChar["Player-1-BBB"].TestAddonCharDB.opt == "alb", "per-char save written")
 ok(saved.account.HeirloomDB.pending["Player-1-BBB"] and #saved.account.HeirloomDB.pending["Player-1-BBB"] == 1, "OffAddon save waits")
 

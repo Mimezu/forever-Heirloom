@@ -2,7 +2,7 @@
 ## Title: |cffdcc28aHeirloom|r
 ## Notes: Bring settings to a new character. /heirloom
 ## Author: Mimezu
-## Version: 0.2.0
+## Version: 0.3.0
 ## SavedVariables: HeirloomDB
 ## IconTexture: Interface\Icons\INV_Box_02
 ## Category: Mimezu's Suite
@@ -11,6 +11,7 @@ MimezuPad.lua
 Util.lua
 Known.lua
 Snapshot.lua
+Recipes.lua
 Catalog.lua
 Apply.lua
 UI.lua

@@ -77,10 +77,12 @@ local function EditMode(old)
 	end
 	if type(old) == "table" then
 		for k, v in pairs(old.activeBy or {}) do out.activeBy[k] = v end
-		-- (0.1.0 kept one, taken in the keyboard UI)
-		if old.active and not old.activeBy then out.activeBy.kbm = old.active end
+		-- (0.1.0 kept one without its mode: unknown, never guessed; this snapshot
+		-- fills the mode in use, the other one waits for its own)
 	end
-	out.activeBy[S.Style()] = S.ActiveInfo(data, count, presets) or out.activeBy[S.Style()]
+	local style = S.Style()
+	out.activeBy[style] = S.ActiveInfo(data, count, presets) or out.activeBy[style]
+	S.lastStyle = style
 	return out
 end
 
@@ -266,7 +268,8 @@ local function PerCharacter()
 end
 
 -- Keep this character's things; each part fails on its own. (At logout
--- Edit Mode is left as it was: the UI may already be leaving gamepad mode.)
+-- Edit Mode only while the UI is still in the mode last seen: it may already
+-- be leaving gamepad mode.)
 function S.Take(db, withSaves, logout)
 	local me = S.Me()
 	if not me then return nil end
@@ -275,7 +278,8 @@ function S.Take(db, withSaves, logout)
 	for k, v in pairs(me) do c[k] = v end
 	c.seen = time()
 	c.game = c.game or {}
-	local parts = { editMode = not logout and EditMode or nil, bindings = Bindings, macros = Macros,
+	local editMode = (not logout or (S.lastStyle ~= nil and S.Style() == S.lastStyle)) and EditMode or nil
+	local parts = { editMode = editMode, bindings = Bindings, macros = Macros,
 		actions = Actions, chat = Chat, options = Options, minimap = Minimap }
 	for key, fn in pairs(parts) do
 		local value = Safe(fn, c.game[key])

@@ -1,0 +1,110 @@
+# Shared vs own: how our addons keep settings per character
+
+An audit for Heirloom, made on 2026-12-06 against the real saves of Alberich
+(Paladin, Horde) and Mime Silverstring (Warrior, Alliance, level 1). It reads
+code and saves only. Nothing in it has been changed yet.
+
+## The short answer
+
+- **Most settings are account-wide by design.** Every character already
+  shares them, and that is fine: one nameplate look, one map size, one skin.
+  An edit on Mime changes Alberich too, and that is the point.
+- **Three addons share things that should be per character.** In these, a
+  change on Mime changes Alberich, and Heirloom can't prevent it:
+  FrameGambit, Spoken and GamepadCompanion.
+- **Heirloom 0.2 copied character data as if it were settings.** Mime now
+  carries Alberich's history in about a dozen places (see "Already on Mime").
+  The cause was a pre-selection bug, fixed in 9a076ee, and having no list of
+  data that must never be copied.
+
+## Three kinds of storage
+
+| Kind | Example | What Heirloom should do |
+|---|---|---|
+| Account setting | FNN look, FloatingMap size, Halo options | Nothing: already shared |
+| Named profile + per-character pointer | GPC controls/feel, AceDB profiles, BindCards sets, FrameGambit | **Clone** the profile under the new name and point the new character at the clone. Never point it at the source's profile. |
+| Per-character record | TMG `chars`, WTC album, CJ journal, OpenMap flights | Copy the settings fields only; never copy history, identity or markers |
+
+## Shared where it shouldn't be (addon fixes)
+
+1. **FrameGambit (high).** There is one active pointer, `FrameGambitDB.profile`,
+   for the whole account, along with `inputModeProfiles` and
+   `cinematic.returnProfile`. Editing frames on Mime edits Alberich's profile,
+   and switching profile on Mime switches Alberich too. Action bars, the
+   stance bar and pet frames are class-specific.
+   *Fix:* add `characterProfiles[GUID]`, with the account pointer as the
+   fallback. Heirloom then clones the profile to "Name (Mime)".
+2. **GamepadCompanion (high).**
+   - Mime has no `use` entry, so profiles are off for her. While she runs
+     unprofiled, her bar layout and Feel sit in the raw account globals.
+     Alberich's login replaces them and his logout clears them, **so Mime's
+     edits are lost whenever Alberich plays.** This bug exists today, with or
+     without Heirloom.
+   - Pointing Mime at the profiles named "Alberich" would share his key
+     bindings, bars, touch zones and haptics.
+   - The profiles also hold history (`navLog`, fish and gather journals,
+     flight probes), and `keys`, `padBars.stance` and Feel `spells` are tied
+     to the class.
+   *Fix:* key `use` by GUID, let the start profile name any profile, and move
+   history and profession data into a per-character save.
+3. **Spoken / Spoken_Quests (high).** Every character, Mime included, points
+   at the AceDB profile "Alberich - CAMWOW US2 Realm 11 RP", the old beta key.
+   `NewCharacterProfile` names it too. *Fix (Heirloom):* clone it under
+   "Mime - …" and point Mime at the clone.
+4. **Shared on purpose, but worth knowing:**
+   - BindCards: the General set is shared by everyone, and a class set by
+     same-class alts.
+   - Halo: rings without an owner are shared.
+   - Details: the profile "Agonie" is shared.
+   - CJ: voice, teller and style are shared.
+
+## Already on Mime (repair with the game closed)
+
+| Addon | Wrong data on Mime | Effect |
+|---|---|---|
+| TenMinuteGoblin | `chars` + `money.chars["mime-silverstring"]` = Alberich's 434 posts, bags, recipes, 5 professions | Account totals count Alberich twice |
+| WardrobeTimeCapsule | Album with Alberich's 48 outfits (levels 2-48) | Looks like Mime's own history |
+| RPVoice | Per-character save: name "Alberich", his persona | Mime speaks as Alberich |
+| FloatingMap, OpenMap | 22 Horde flight paths | Routes use flights Mime lacks |
+| Resonance | 6 paladin sound cards on a warrior | Wrong class |
+| CompanionJournal | `journalQuests[Mime]` = his 7 quests | Could write false moments into her story |
+| ForeverGear | `activeProfile@Mime Silverstring` = "Paladin Schutz" | Warrior uses paladin weights |
+| GPC | `CharDB` = `{profiled=1}` marker (wiped her own), `RanksDB` seeded with paladin ranks | No own bindings; ranks never seed |
+| Halo | `fishing["Mime-Silverstring"]` = Alberich's poles | Pole swap may try his items (heals itself) |
+| Spoken_Quests, Details, Narcissus, Plumber, LevelingBiS, MyMapIsRich | Gossip seen, combat history, alias, outfit number, identity key, migration markers | Mostly harmless; drop |
+
+What was rightly left alone: CJ's story and road (its key forms don't match),
+Halo's owned rings, and BindCards' character set (its owner check refused the
+copied pointer).
+
+## Heirloom 0.3: the rules
+
+1. **Settings only, never data.** Keep a deny-list per addon, covering the
+   tables above. Also drop any `Migrat` / `migrated` / `Done@` key and any
+   identity field (name, persona, alias, key). Data addons refuse the copy;
+   starting them unticked is not enough.
+2. **Copy, never link.** For named profiles (GPC, AceDB, BindCards,
+   FrameGambit once fixed), clone the profile under the new name and point the
+   new character at the clone.
+3. **Class and faction checks.** Skip class-bound choices (ForeverGear
+   weights, Resonance cards, GPC keys/stance/spells, the Halo Buffs ring) and
+   faction-bound ones (flights, TMG houses) when they differ.
+4. **Rewrite only what is copied.** Never rewrite values outside the copied
+   subtree. CJ stores `uniqueName = "alberich-noir"`; rewriting it would hand
+   Alberich's journal to Mime.
+5. **Recipes where the addon has its own copy tool:**
+   - Halo: `CopyRing` for owned rings.
+   - BindCards: `CopyCharacterSetFrom`.
+   - GPC: clone controls and feel.
+
+## Smaller addon fixes found
+
+- **TMG:** stamp the GUID on each `chars` record. Key `houses` and
+  `mailWhere` by faction, because Horde and Alliance prices mix today.
+- **RPVoice:** stamp the owner; on a mismatch, clear name and persona.
+- **ForeverNames:** `previousCVars` is account-wide, but these CVars are
+  saved per character. Key it per GUID.
+- **FloatingMap:** heal `flightsKnown` from what the map shows.
+- **Resonance:** hide cards for spells the character doesn't know.
+- **BindCards:** offer "Copy from…" when a new character's set is created.
+- **WTC:** take a new album's `auto` from an account default.

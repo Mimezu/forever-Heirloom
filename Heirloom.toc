@@ -2,7 +2,7 @@
 ## Title: |cffdcc28aHeirloom|r
 ## Notes: Bring settings to a new character. /heirloom
 ## Author: Mimezu
-## Version: 0.3.0
+## Version: 0.4.0
 ## SavedVariables: HeirloomDB
 ## IconTexture: Interface\Icons\INV_Box_02
 ## Category: Mimezu's Suite

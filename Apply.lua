@@ -236,15 +236,25 @@ function A.minimap(v)
 end
 
 -- Addon list (applies at the reload) ----------------------------------------------------------
+-- Only with the character argument this client answers to (S.EnableArg), each
+-- change read back; never without one (that would change every character).
+local function StateFor(name, arg) return S.Plain(Safe(C_AddOns.GetAddOnEnableState, name, arg)) end
+
 function A.list(v, me)
+	local arg = S.EnableArg()
+	if not arg then return false, "Addon list: not supported" end
 	local own = { Heirloom = true }
 	for i = 1, S.AddonCount() do
 		local name = S.AddonName(i)
 		if name and not own[name] and v.known[name] then
-			if v.on[name] then
-				Safe(C_AddOns.EnableAddOn, name, me.name)
-			else
-				Safe(C_AddOns.DisableAddOn, name, me.name)
+			local want = v.on[name] and 2 or 0
+			if StateFor(name, arg) ~= want then
+				if want == 2 then
+					Safe(C_AddOns.EnableAddOn, name, arg)
+				else
+					Safe(C_AddOns.DisableAddOn, name, arg)
+				end
+				if StateFor(name, arg) ~= want then return false, "Addon list: not supported" end
 			end
 		end
 	end
@@ -252,65 +262,413 @@ function A.list(v, me)
 end
 
 -- Addon saves (at logout) -----------------------------------------------------------------------
--- job: { kind = "pc"|"key"|"acedb"|"gpc", addon, sv, src = guid, path, key, newKey, share }
--- Only what is copied is rewritten for the new character (remap); the recipes
--- (Recipes.lua) leave out data, and the new character keeps its own there.
-function A.WriteSave(job, db, me)
-	local src = job.from or db.chars[job.src]
-	if not src then return false end
-	local to = job.to or me
-	local _, remap = U.Mapper(src, to, job.renames)
-	if job.kind == "pc" then
-		local snap = src.saves and src.saves[job.addon] and src.saves[job.addon][job.sv]
-		if not snap or R.Dropped(job.addon, { job.sv }, src, to) then return false end
-		local current = rawget(_G, job.sv)
-		local data = R.Shape(job.addon, { job.sv }, snap.data, current, src, to, remap)
-		if data == nil then return false end
-		if snap.full or type(current) ~= "table" or type(data) ~= "table" then
-			_G[job.sv] = data
-		else
-			for k, v in pairs(data) do current[k] = v end
-		end
-		return true
+-- job: { kind = "pc"|"key"|"acedb"|"gpc"|"api", addon, sv, src = guid, path, key, newKey, share }
+-- Each job is first staged: the writes it would make, { sv, path, value },
+-- nothing changed yet. Then every write is checked (A.Check: never under
+-- another character's key), the new character's values there are kept for
+-- Undo (HeirloomDB.undo), and only then written. One bad write stops them all.
+U.UNDO_PART_CAP = 5000  -- values kept for Undo per part; a bigger part is not brought
+U.UNDO_CAP = 30000      -- per bring
+
+local function Get(root, path)
+	local t = root
+	for _, k in ipairs(path) do
+		if type(t) ~= "table" then return nil end
+		t = t[k]
 	end
-	local root = rawget(_G, job.sv)
-	if job.kind == "gpc" then return R.GpcClone(root, job, src, to, remap) end
-	if job.kind == "acedb" then return R.AceClone(root, job, src, to, remap) end
-	local parent = U.Walk(root, job.path, false)
-	if not parent or parent[job.key] == nil then return false end
-	local full = { job.sv }
-	for _, k in ipairs(job.path) do full[#full + 1] = k end
-	full[#full + 1] = job.key
-	if R.Dropped(job.addon, full, src, to) then return false end
-	local data = R.Shape(job.addon, full, parent[job.key], parent[job.newKey], src, to, remap)
-	if data == nil then return false end
-	parent[job.newKey] = data
-	return true
+	return t
 end
 
-function A.Loaded(addon) return C_AddOns.IsAddOnLoaded(addon) end
+-- Puts value at sv/path in the game's globals (nil: removes it)
+local function Put(sv, path, value)
+	if #path == 0 then _G[sv] = value; return end
+	if value == nil and type(Get(rawget(_G, sv), { unpack(path, 1, #path - 1) })) ~= "table" then return end
+	if type(rawget(_G, sv)) ~= "table" then _G[sv] = {} end
+	local t = _G[sv]
+	for i = 1, #path - 1 do
+		if type(t[path[i]]) ~= "table" then t[path[i]] = {} end
+		t = t[path[i]]
+	end
+	t[path[#path]] = value
+end
 
--- Writes the jobs whose addon is loaded; returns those left for later.
-function A.WriteSaves(jobs, db, me)
-	local left = {}
+local function Prefixed(prefix, path)
+	local out = {}
+	for i, k in ipairs(prefix) do out[i] = k end
+	for _, k in ipairs(path) do out[#out + 1] = k end
+	return out
+end
+
+-- The other characters' keys for this bring (the source's included)
+function A.Foreign(db, src, to)
+	local list = { src }
+	for guid, c in pairs(db.chars or {}) do
+		if guid ~= to.guid and type(c) == "table" then
+			list[#list + 1] = c
+			list[#list + 1] = U.WithRealm(c, to.realm)
+		end
+	end
+	return U.Foreign(to, list)
+end
+
+-- A write under another character's key: the key, else nil
+function A.Check(writes, foreign)
+	for _, w in ipairs(writes) do
+		if U.IsForeign(foreign, w.sv) then return w.sv end
+		for _, k in ipairs(w.path) do
+			if U.IsForeign(foreign, k) then return k end
+		end
+	end
+	return nil
+end
+
+-- The writes of one job, or nil
+function A.Stage(job, db, me)
+	local src = job.from or db.chars[job.src]
+	if not src then return nil end
+	local to = job.to or me
+	local _, remap = U.Mapper(src, to, job.renames)
+	local writes = {}
+	if job.kind == "pc" then
+		local snap = src.saves and src.saves[job.addon] and src.saves[job.addon][job.sv]
+		local allowed = R.PcAllowed(job.addon, job.sv)
+		if not snap or not allowed or R.Dropped(job.addon, { job.sv }, src, to) then return nil end
+		if allowed == "tiny" and (not snap.full or (snap.size or U.Count(snap.data)) > U.DEFAULT_CAP) then return nil end
+		local current = rawget(_G, job.sv)
+		local data = R.Shape(job.addon, { job.sv }, snap.data, current, src, to, remap)
+		if data == nil then return nil end
+		if type(current) ~= "table" or type(data) ~= "table" then
+			writes[1] = { sv = job.sv, path = {}, value = data }
+		else
+			-- (key by key: what the new character has and the source has not stays)
+			for k, v in pairs(data) do
+				if not U.Same(current[k], v) then writes[#writes + 1] = { sv = job.sv, path = { k }, value = v } end
+			end
+		end
+		return writes
+	end
+	local root = rawget(_G, job.sv)
+	local plan
+	if job.kind == "gpc" then
+		if job.addon ~= "GamepadCompanion" or job.sv ~= R.GPC_SV then return nil end
+		plan = R.GpcPlan(root, job, src, to, remap)
+	elseif job.kind == "acedb" then
+		if not R.AceAllowed(job.addon, job.sv) then return nil end
+		plan = R.AcePlan(root, job, src, to, remap)
+	elseif job.kind == "key" then
+		local parent = U.Walk(root, job.path, false)
+		if not parent or parent[job.key] == nil then return nil end
+		local full = Prefixed({ job.sv }, job.path)
+		full[#full + 1] = job.key
+		-- (an account save gives only where its recipe says: never by key alone)
+		if not R.KeyAllowed(job.addon, full, to) or R.Dropped(job.addon, full, src, to) then return nil end
+		local data = R.Shape(job.addon, full, parent[job.key], parent[job.newKey], src, to, remap)
+		if data == nil then return nil end
+		local path = Prefixed(job.path, { job.newKey })
+		plan = { { path, data } }
+	end
+	if not plan then return nil end
+	for _, w in ipairs(plan) do writes[#writes + 1] = { sv = job.sv, path = w[1], value = w[2] } end
+	return writes
+end
+
+-- Undo -----------------------------------------------------------------------------------------
+-- HeirloomDB.undo[guid] = { at, labels, items = { { sv, path, value, absent } or
+-- { sv, path, remove = { ids }, owner } } }: the new character's values before
+-- its latest bring.
+local function Now() return type(time) == "function" and time() or 0 end
+
+local function UndoOf(db, me, fresh)
+	db.undo = type(db.undo) == "table" and db.undo or {}
+	if fresh or type(db.undo[me.guid]) ~= "table" then
+		db.undo[me.guid] = { at = Now(), items = {}, labels = {} }
+	end
+	return db.undo[me.guid]
+end
+A.UndoOf = UndoOf
+
+local function PathKey(sv, path)
+	local parts = { sv }
+	for _, k in ipairs(path) do parts[#parts + 1] = tostring(k) end
+	return table.concat(parts, "\001")
+end
+
+-- The undo items of these writes (the first value seen of a place is kept) and their size
+local function Keep(writes, undo)
+	local have = {}
+	for _, item in ipairs(undo.items) do if item.path then have[PathKey(item.sv, item.path)] = true end end
+	local items, size = {}, 0
+	for _, w in ipairs(writes) do
+		local key = PathKey(w.sv, w.path)
+		if not have[key] then
+			have[key] = true
+			local now = Get(rawget(_G, w.sv), w.path)
+			if #w.path == 0 then now = rawget(_G, w.sv) end
+			size = size + U.Count(now, U.UNDO_CAP + 1)
+			items[#items + 1] = { sv = w.sv, path = U.Copy(w.path), value = U.Copy(now), absent = now == nil or nil }
+		end
+	end
+	return items, size
+end
+
+local function Label(job)
+	return job.label or job.addon
+end
+
+-- Writes the jobs whose addon is loaded; returns those left for later, the
+-- key that stopped them all (nothing written) if one did, and how many were written.
+function A.WriteSaves(jobs, db, me, undo)
+	local left, staged = {}, {}
 	for _, job in ipairs(jobs) do
 		if A.Loaded(job.addon) then
-			Safe(A.WriteSave, job, db, me)
+			local writes = Safe(A.Stage, job, db, me)
+			if writes and #writes > 0 then
+				local bad = A.Check(writes, A.Foreign(db, job.from or db.chars[job.src] or {}, job.to or me))
+				if bad then return left, bad end
+				staged[#staged + 1] = { job = job, writes = writes }
+			end
 		else
 			left[#left + 1] = job
 		end
 	end
-	return left
+	undo = undo or UndoOf(db, me)
+	local total, written = 0, 0
+	for _, item in ipairs(undo.items) do total = total + U.Count(item.value, U.UNDO_CAP + 1) end
+	for _, s in ipairs(staged) do
+		local items, size = Keep(s.writes, undo)
+		-- (too big to keep for Undo: not brought)
+		if size <= U.UNDO_PART_CAP and total + size <= U.UNDO_CAP then
+			total = total + size
+			for _, item in ipairs(items) do undo.items[#undo.items + 1] = item end
+			for _, w in ipairs(s.writes) do Put(w.sv, w.path, w.value) end
+			undo.labels[Label(s.job)] = true
+			written = written + 1
+		else
+			db.tooBig = db.tooBig or {}
+			db.tooBig[#db.tooBig + 1] = Label(s.job)
+		end
+	end
+	return left, nil, written
+end
+
+-- One job (tests): staged, checked, kept for Undo, written
+function A.WriteSave(job, db, me)
+	db.chars = db.chars or {}
+	local saveLoaded = A.Loaded
+	A.Loaded = function() return true end
+	local ok, _, bad, written = pcall(A.WriteSaves, { job }, db, job.to or me, UndoOf(db, job.to or me))
+	A.Loaded = saveLoaded
+	if not ok or bad then return false, bad end
+	return (written or 0) > 0
+end
+
+function A.Loaded(addon) return C_AddOns.IsAddOnLoaded(addon) end
+
+-- Puts the new character's values back as they were before its last bring
+-- (at logout, like a bring). Returns false when there is none.
+function A.Restore(db, me)
+	local undo = type(db.undo) == "table" and db.undo[me.guid]
+	if type(undo) ~= "table" then return false end
+	local foreign = A.Foreign(db, {}, me)
+	for _, item in ipairs(undo.items) do
+		if A.Check({ item }, foreign) then return false end
+	end
+	for _, item in ipairs(undo.items) do
+		if item.remove then
+			local list = Get(rawget(_G, item.sv), item.path)
+			if type(list) == "table" then
+				local ids = {}
+				for _, id in ipairs(item.remove) do ids[id] = true end
+				for i = #list, 1, -1 do
+					local x = list[i]
+					if type(x) == "table" and ids[x.id] and x.owner == item.owner then table.remove(list, i) end
+				end
+			end
+		else
+			Put(item.sv, item.path, (not item.absent) and U.Copy(item.value) or nil)
+		end
+	end
+	db.undo[me.guid] = nil
+	return true
+end
+
+function A.Undo(db)
+	local me = Me()
+	if not me or type(db.undo) ~= "table" or not db.undo[me.guid] then return false end
+	local writer = CreateFrame("Frame")
+	writer:RegisterEvent("PLAYER_LOGOUT")
+	writer:SetScript("OnEvent", function()
+		if A.Restore(db, me) then
+			db.pending[me.guid] = nil
+			db.undone = { [me.guid] = true }
+		end
+	end)
+	return true
+end
+
+-- The addon's own copy functions --------------------------------------------------------------
+-- Called at once (only when present, in pcall); their changes are kept for Undo.
+local API = {}
+A.API = API
+
+local function Owns(c, key)
+	for _, f in pairs(U.Forms(c)) do if f == key then return true end end
+	return false
+end
+
+-- BindCards: the source's character set copied into this one's
+API.bindcards = {
+	find = function()
+		local B = rawget(_G, "BindCards")
+		if type(B) ~= "table" or type(B.CopyCharacterSetFrom) ~= "function" then return nil end
+		local bdb = type(B.db) == "table" and B.db or rawget(_G, "BindCardsDB")
+		if type(bdb) ~= "table" or type(bdb.profiles) ~= "table" then return nil end
+		return B, bdb
+	end,
+	part = function(self, src)
+		local B, bdb = self.find()
+		local chars = B and type(bdb.selections) == "table" and bdb.selections.characters
+		local rec = type(chars) == "table" and src.guid and chars[src.guid]
+		local id = type(rec) == "table" and rec.characterProfileId
+		local profile = id and bdb.profiles[id]
+		if type(profile) ~= "table" or profile.ownerKey ~= src.guid then return nil end
+		return { kind = "api", api = "bindcards", sv = "BindCardsDB", path = {}, key = id,
+			label = "Character set", size = U.Count(profile.cards) }
+	end,
+	run = function(self, job, src, me)
+		local B, bdb = self.find()
+		if not B then return nil end
+		local target = Safe(B.GetSelectedProfileSet, B, B.CHARACTER_BINDER_ID)
+		if type(target) ~= "table" or target.ownerKey ~= me.guid or bdb.profiles[target.id] ~= target then return nil end
+		local source = bdb.profiles[job.key]
+		if type(source) ~= "table" or source.ownerKey ~= src.guid or source == target then return nil end
+		local items = { { sv = "BindCardsDB", path = { "profiles", target.id }, value = U.Copy(target) } }
+		if U.Count(items[1].value, U.UNDO_PART_CAP + 1) > U.UNDO_PART_CAP then return nil, "big" end
+		local ok, result = pcall(B.CopyCharacterSetFrom, B, job.key)
+		if not ok or not result then return nil end
+		return items
+	end,
+}
+
+-- Halo: the source's own rings copied, owned by this character
+API.halo = {
+	find = function()
+		local H = rawget(_G, "Halo")
+		if type(H) ~= "table" or type(H.CopyOwnedRings) ~= "function" then return nil end
+		local hdb = type(H.db) == "table" and H.db or rawget(_G, "HaloDB")
+		if type(hdb) ~= "table" or type(hdb.rings) ~= "table" then return nil end
+		return H, hdb
+	end,
+	-- (Halo's owner key: "Name-" .. what UnitFullName gives as realm, the last name here)
+	key = function(c)
+		local rest = (c.last and c.last ~= "") and c.last or c.realm
+		return type(c.name) == "string" and type(rest) == "string" and rest ~= "" and (c.name .. "-" .. rest) or nil
+	end,
+	part = function(self, src)
+		local H, hdb = self.find()
+		local from = H and self.key(src)
+		if not from then return nil end
+		local n = 0
+		for _, ring in ipairs(hdb.rings) do if type(ring) == "table" and ring.owner == from then n = n + 1 end end
+		if n == 0 then return nil end
+		return { kind = "api", api = "halo", sv = "HaloDB", path = {}, key = from, label = "Rings", size = n }
+	end,
+	run = function(self, job, src, me)
+		local H, hdb = self.find()
+		if not H then return nil end
+		local to = Safe(H.CharacterKey)
+		if type(to) ~= "string" or not Owns(me, to) or Owns(src, to) then return nil end
+		if not Owns(src, job.key) or job.key == to then return nil end
+		local before = {}
+		for _, ring in ipairs(hdb.rings) do if type(ring) == "table" then before[ring] = true end end
+		local ok = pcall(H.CopyOwnedRings, job.key, to)
+		if not ok then return nil end
+		local ids = {}
+		for _, ring in ipairs(hdb.rings) do
+			if type(ring) == "table" and not before[ring] and ring.owner == to and ring.id ~= nil then ids[#ids + 1] = ring.id end
+		end
+		return { { sv = "HaloDB", path = { "rings" }, remove = ids, owner = to } }
+	end,
+}
+
+-- The parts an addon's copy function offers (Catalog's apis)
+function A.APIParts(addon, src, me)
+	local api = API[R.API(addon) or ""]
+	local part = api and Safe(api.part, api, src, me)
+	return part and { part } or {}
 end
 
 -- Everything picked: picks = { [id] = srcGuid }, cats = { [srcGuid] = catalog }
 local GAME_ORDER = { "macros", "actions", "bindings", "editMode", "chat", "options", "minimap" }
 
+-- The addon jobs of these picks
+function A.Jobs(db, picks, cats, realmOf, share, me, renames)
+	local jobs = {}
+	for id, srcGuid in pairs(picks) do
+		local part = cats[srcGuid] and cats[srcGuid].byId[id]
+		if part and part.kind then
+			local realm = realmOf and realmOf(srcGuid)
+			local entry = cats[srcGuid].byId["addon:" .. tostring(part.addon)]
+			jobs[#jobs + 1] = { kind = part.kind, addon = part.addon, sv = part.sv, src = srcGuid, api = part.api,
+				path = part.path, key = part.key, newKey = part.newKey, renames = renames and renames[srcGuid],
+				share = (share and part.clone) and true or nil, label = entry and entry.label or part.addon,
+				part = part.label,
+				from = U.WithRealm(db.chars[srcGuid], realm), to = U.WithRealm(me, realm) }
+		end
+	end
+	table.sort(jobs, function(x, y) return tostring(x.addon) .. tostring(x.part) < tostring(y.addon) .. tostring(y.part) end)
+	return jobs
+end
+
+-- What a bring would change, without changing it: { changes = { { label, parts } },
+-- big = { labels } (too big to keep for Undo), stop = key (it would stop) }
+function A.Preview(db, picks, cats, realmOf, share)
+	local me = Me()
+	local out = { changes = {}, big = {} }
+	if not me then return out end
+	local by, order = {}, {}
+	for _, job in ipairs(A.Jobs(db, picks, cats, realmOf, share, me)) do
+		local fine = true
+		if A.Loaded(job.addon) and job.kind ~= "api" then
+			local writes = Safe(A.Stage, job, db, me)
+			if writes and #writes > 0 then
+				local bad = A.Check(writes, A.Foreign(db, job.from, job.to))
+				if bad then out.stop = out.stop or bad; fine = false end
+				local _, size = Keep(writes, { items = {} })
+				if fine and size > U.UNDO_PART_CAP then out.big[#out.big + 1] = job.label; fine = false end
+			else
+				fine = false
+			end
+		end
+		if fine then
+			if not by[job.label] then
+				by[job.label] = {}
+				order[#order + 1] = job.label
+			end
+			local list = by[job.label]
+			if job.part and not list[job.part] then list[job.part] = true; list[#list + 1] = job.part end
+		end
+	end
+	table.sort(order, function(x, y) return x:lower() < y:lower() end)
+	for _, label in ipairs(order) do out.changes[#out.changes + 1] = { label, by[label] } end
+	return out
+end
+
 -- realmOf(guid): the realm to fill in for that source (Forever gives blank ones)
 -- share: named profiles point at the source's instead of a copy of their own
+-- Returns false and why when it does nothing.
 function A.Bring(db, picks, cats, realmOf, share)
 	local me = Me()
 	if not me or InCombatLockdown() then return false end
+	-- (first the addon saves, dry: one write under another character's key stops it all)
+	local jobs = A.Jobs(db, picks, cats, realmOf, share, me)
+	for _, job in ipairs(jobs) do
+		if A.Loaded(job.addon) and job.kind ~= "api" then
+			local writes = Safe(A.Stage, job, db, me)
+			local bad = writes and A.Check(writes, A.Foreign(db, job.from, job.to))
+			if bad then return false, "Stopped: " .. tostring(bad) end
+		end
+	end
 	local renames = {}
 	db.layoutWait = type(db.layoutWait) == "table" and db.layoutWait or {}
 	for _, key in ipairs(GAME_ORDER) do
@@ -325,29 +683,48 @@ function A.Bring(db, picks, cats, realmOf, share)
 			end
 		end
 	end
+	local said
 	local listSrc = picks["a:list"] and db.chars[picks["a:list"]]
-	if listSrc and listSrc.addons then Safe(A.list, listSrc.addons, me) end
+	if listSrc and listSrc.addons then
+		local ok, why = Safe(A.list, listSrc.addons, me)
+		if not ok then said = why or "Addon list: not supported" end
+	end
 
-	local jobs = {}
-	for id, srcGuid in pairs(picks) do
-		local part = cats[srcGuid] and cats[srcGuid].byId[id]
-		if part and part.kind then
-			local realm = realmOf and realmOf(srcGuid)
-			jobs[#jobs + 1] = { kind = part.kind, addon = part.addon, sv = part.sv, src = srcGuid,
-				path = part.path, key = part.key, newKey = part.newKey, renames = renames[srcGuid],
-				share = (share and part.clone) and true or nil,
-				from = U.WithRealm(db.chars[srcGuid], realm), to = U.WithRealm(me, realm) }
+	-- one undo per character: this bring's
+	local undo = UndoOf(db, me, true)
+	db.tooBig = nil
+	local saves = {}
+	for _, job in ipairs(A.Jobs(db, picks, cats, realmOf, share, me, renames)) do
+		if job.kind == "api" then
+			local api = API[job.api or ""]
+			if api and A.Loaded(job.addon) then
+				local ok, items, why = pcall(api.run, api, job, job.from, job.to)
+				if ok and items then
+					for _, item in ipairs(items) do undo.items[#undo.items + 1] = item end
+					undo.labels[Label(job)] = true
+				elseif ok and why == "big" then
+					db.tooBig = db.tooBig or {}
+					db.tooBig[#db.tooBig + 1] = Label(job)
+				end
+			end
+		else
+			saves[#saves + 1] = job
 		end
 	end
 	-- (the game makes a fresh character's own entries during this session: ours go last)
 	local writer = CreateFrame("Frame")
 	writer:RegisterEvent("PLAYER_LOGOUT")
 	writer:SetScript("OnEvent", function()
-		local left = A.WriteSaves(jobs, db, me)
-		db.pending[me.guid] = #left > 0 and left or nil
+		local left, bad = A.WriteSaves(saves, db, me, undo)
+		if bad then
+			db.stopped = tostring(bad)
+			db.pending[me.guid] = nil
+		else
+			db.pending[me.guid] = #left > 0 and left or nil
+		end
 	end)
 	db.brought = db.brought or {}
-	db.brought[me.guid] = { time = time(), count = ns.UI and ns.UI.Count and ns.UI.Count() or 0 }
+	db.brought[me.guid] = { time = time(), count = ns.UI and ns.UI.Count and ns.UI.Count() or 0, said = said }
 	return true
 end
 
@@ -359,7 +736,8 @@ function A.Finish(db)
 	local writer = CreateFrame("Frame")
 	writer:RegisterEvent("PLAYER_LOGOUT")
 	writer:SetScript("OnEvent", function()
-		local left = A.WriteSaves(jobs, db, me)
+		local left, bad = A.WriteSaves(jobs, db, me)
+		if bad then db.stopped = tostring(bad) end
 		-- (an addon still off after this: dropped)
 		db.pending[me.guid] = nil
 		if #left > 0 then db.dropped = #left end

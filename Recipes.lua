@@ -1,14 +1,22 @@
--- Heirloom: what each addon may give (docs/SHARED-VS-OWN.md). Settings only,
--- never data; copy, never link; class and faction checks.
+-- Heirloom: what each addon may give (docs/SHARED-VS-OWN.md). An allow-list:
+-- an addon gives only what its recipe names. Settings only, never data; copy,
+-- never link; class and faction checks.
 --
 -- A path names a place in a save: "Save/key/key", one segment per table
 -- level. A segment is "*" (any key), "%OTHERCLASS" (a key other than the new
 -- character's class) or a Lua pattern for the whole key.
 --   refuse        the addon is never offered (data, not settings)
+--   pc            its per-character saves that may come (true: all)
+--   keys          the places in its account saves where a character's entry
+--                 may come from ("Save/characters/*"); nowhere else
+--   ace           AceDB account saves: the profile is cloned (R.AceClone)
+--   api           the addon's own copy function (Apply.lua: A.API)
 --   never         dropped; the new character keeps its own there
 --   only          below these places nothing else is copied
 --   classBound    dropped when the classes differ
 --   factionBound  dropped when the factions differ
+-- An addon without a recipe: only a tiny per-character save (U.DEFAULT_CAP),
+-- never anything from its account saves.
 -- Named profiles are cloned, never linked: GamepadCompanion's (R.GpcClone)
 -- and AceDB's (R.AceClone); job.share points at the source's instead.
 local _, ns = ...
@@ -17,31 +25,66 @@ local U = ns.U
 local R = {}
 ns.R = R
 
+local REFUSE = { refuse = true }
+-- Account-wide by design (every character already shares it): nothing to bring
+local SHARED = {}
+
 R.ADDONS = {
-	TenMinuteGoblin = { refuse = true },
-	CompanionJournal = { refuse = true },
-	WardrobeTimeCapsule = { only = { "WardrobeTimeCapsuleDB/forever/characters/*/auto" } },
-	FloatingMap = { never = { "FloatingMapCharDB" } },
-	GearGlance = { never = { "GearGlanceCharDB/sellItems" } },
-	BindCards = { never = { "BindCardsGamepadStorage", "BindCardsDBBackup",
-		"BindCardsDB/selections/characters/*/lastCardID",
-		"BindCardsDB/selections/characters/*/classProfileIds/%OTHERCLASS" } },
-	ForeverNames = { never = { "ForeverNamesDB/fadeCharacters", "ForeverNamesDB/hideAllSaved" } },
-	Halo = { never = { "HaloDB/fishing" } },
-	Spoken_Quests = { never = { "SpokenQuestsSettings/char/*/hasSeenGossipForNPC" } },
-	Details = { only = { "_detalhes_database/active_profile", "_detalhes_database/announce_.*",
+	-- data: journals, history, prices, collections, logs, run state
+	TenMinuteGoblin = REFUSE, TenMinuteGoblinData = REFUSE, CompanionJournal = REFUSE,
+	Mastercraft = REFUSE, ForeverProfiteer = REFUSE, ForeverDungeonJournal = REFUSE,
+	LoreForever = REFUSE, RunLog = REFUSE, social_diary = REFUSE, SpokenContributions = REFUSE,
+	Spoken_Bosses = REFUSE, Spoken_Places = REFUSE, Spoken_Readables = REFUSE, WaylaidCost = REFUSE,
+	Details_DataStorage = REFUSE, Details_EncounterDetails = REFUSE, Details_Vanguard = REFUSE,
+	Details_Streamer = REFUSE, ForeverRestore = REFUSE, LibreriaTracker = REFUSE, Auctionator = REFUSE,
+	KorwinEconomy = REFUSE, DungeonNav = REFUSE, ForeverLevelingBiS = REFUSE, Plumber = REFUSE,
+	CameraProbe = REFUSE, PerfProbe = REFUSE, ForeverInstallerProbe = REFUSE, WowHelperData = REFUSE,
+	["!BugGrabber"] = REFUSE, BugSack = REFUSE, Heirloom = REFUSE,
+	GatherMate2Storage_Dragonflight = REFUSE, GatherMate2Storage_Midnight = REFUSE,
+	GatherMate2Storage_TheWarWithin = REFUSE,
+	-- account-wide settings
+	AutocorrectForever = SHARED, CDMCustomTTS = SHARED, CVarAtlas = SHARED, DialogueUI = SHARED,
+	DungeonMap = SHARED, ForeverAppearanceBrowser = SHARED, ForeverWindows = SHARED,
+	FrameGambit = SHARED, GraphicsLab = SHARED, Horizon = SHARED, LayerSwap = SHARED,
+	Leatrix_Plus = SHARED, MapMementos = SHARED, OpenMapOnGamepad = SHARED, PETAL = SHARED,
+	VoicePad = SHARED, Narcissus_Achievements = SHARED, Narcissus_BagFilter = SHARED,
+	Narcissus_Barbershop = SHARED, ForeverNames = SHARED,
+	-- (flights known: data)
+	FloatingMap = SHARED,
+	-- settings that may come
+	WardrobeTimeCapsule = { keys = { "WardrobeTimeCapsuleDB/forever/characters/*" },
+		only = { "WardrobeTimeCapsuleDB/forever/characters/*/auto" } },
+	GearGlance = { pc = { "GearGlanceCharDB" }, never = { "GearGlanceCharDB/sellItems" } },
+	BindCards = { keys = { "BindCardsDB/selections/characters/*" }, api = "bindcards",
+		only = { "BindCardsDB/selections/characters/*/generalProfileId",
+			"BindCardsDB/selections/characters/*/classProfileIds" },
+		never = { "BindCardsDB/selections/characters/*/classProfileIds/%OTHERCLASS" } },
+	Halo = { api = "halo" },
+	Spoken = { ace = { "SpokenSettings" }, keys = { "SpokenSettings/char/*" } },
+	Spoken_Quests = { ace = { "SpokenQuestsSettings" }, keys = { "SpokenQuestsSettings/char/*" },
+		never = { "SpokenQuestsSettings/char/*/hasSeenGossipForNPC" } },
+	GatherMate2 = { ace = { "GatherMate2DB" } },
+	Details = { pc = { "_detalhes_database" },
+		only = { "_detalhes_database/active_profile", "_detalhes_database/announce_.*",
 		"_detalhes_database/auto_combatlog", "_detalhes_database/force_font_outline",
 		"_detalhes_database/ignore_nicktag", "_detalhes_database/on_death_menu" } },
-	OpenMap = { only = { "OpenMapCharDB/worldmap/unexplored", "OpenMapCharDB/worldmap/unexploredOwn",
+	OpenMap = { pc = { "OpenMapCharDB" },
+		only = { "OpenMapCharDB/worldmap/unexplored", "OpenMapCharDB/worldmap/unexploredOwn",
 		"OpenMapCharDB/worldmap/cvars" } },
-	RPVoice = { never = { "RPVoiceCharDB/name", "RPVoiceCharDB/persona", "RPVoiceCharDB/race" } },
-	Narcissus = { never = { "NarcissusDB_PC/PlayerAlias" } },
-	ForeverLevelingBiS = { never = { "ForeverLevelingBiSChar/key" } },
-	Plumber = { never = { "PlumberDB_PC/TransmogRestoreLastOutfit" } },
-	ForeverGear = { never = { "ForeverGearDB/ignoredGear" },
-		classBound = { "ForeverGearDB/activeProfile@.*", "ForeverGearDB/altGear/*", "ForeverGearDB/equipmentSetProfiles/*" },
+	RPVoice = { pc = { "RPVoiceCharDB" }, never = { "RPVoiceCharDB/name", "RPVoiceCharDB/persona", "RPVoiceCharDB/race" } },
+	Narcissus = { pc = { "NarcissusDB_PC" },
+		never = { "NarcissusDB_PC/PlayerAlias", "NarcissusDB_PC/EquipmentSetDB" } },
+	ImprovedForever = { pc = { "ImprovedForeverCharDB" }, only = { "ImprovedForeverCharDB/questTracker" } },
+	MyMapIsRich = { pc = { "MyMapIsRichCharDB", "MyMapIsRichPlusCharDB" } },
+	WhatsTraining = { pc = { "WT_PriceFaction", "WT_HideWeaponSkillSwitcher" } },
+	ForeverGear = { keys = { "ForeverGearDB/activeProfile@.*", "ForeverGearDB/altGear/*", "ForeverGearDB/equipmentSetProfiles/*",
+			"ForeverGearDB/tooltipProfiles/*", "ForeverGearDB/specSwitchCharacters/*" },
+		never = { "ForeverGearDB/ignoredGear" },
+		classBound = { "ForeverGearDB/activeProfile@.*", "ForeverGearDB/altGear/*", "ForeverGearDB/equipmentSetProfiles/*",
+			"ForeverGearDB/tooltipProfiles/*", "ForeverGearDB/specSwitchCharacters/*" },
 		only = { "ForeverGearDB/altGear/*/profile" } },
-	Resonance = { classBound = { "ResonanceForeverDB/characters/*" } },
+	Resonance = { keys = { "ResonanceForeverDB/characters/*" }, classBound = { "ResonanceForeverDB/characters/*" } },
+	-- (only its own clone: R.GpcClone)
 	GamepadCompanion = { never = { "GamepadCompanionCharDB", "GamepadCompanionRanksDB",
 		"GamepadCompanionHapticsDB/characters", "GamepadCompanionHapticsDB/profiles" } },
 }
@@ -76,6 +119,39 @@ R.Differ = Differ
 function R.Refused(addon)
 	local r = R.ADDONS[addon]
 	return r and r.refuse == true or false
+end
+
+-- A recipe says what the addon may give (refused: nothing)
+function R.Known(addon)
+	local r = R.ADDONS[addon]
+	return r ~= nil and r.refuse ~= true
+end
+
+local function Listed(list, name)
+	if list == true then return true end
+	for _, x in ipairs(list or {}) do if x == name then return true end end
+	return false
+end
+
+-- A per-character save: "yes" (its recipe names it), "tiny" (no recipe: only
+-- when tiny) or nil (never)
+function R.PcAllowed(addon, sv)
+	local r = R.ADDONS[addon]
+	if r == nil then return "tiny" end
+	if r.refuse then return nil end
+	return Listed(r.pc, sv) and "yes" or nil
+end
+
+-- An AceDB account save whose profile may be cloned
+function R.AceAllowed(addon, sv)
+	local r = R.ADDONS[addon]
+	return r ~= nil and not r.refuse and Listed(r.ace, sv)
+end
+
+-- The addon's own copy function, if its recipe names one
+function R.API(addon)
+	local r = R.ADDONS[addon]
+	return r and not r.refuse and r.api or nil
 end
 
 local function Seg(pat, key, me)
@@ -118,6 +194,16 @@ end
 
 local function Hit(drops, path, me)
 	for _, rule in ipairs(drops) do if Covers(rule, path, me) then return true end end
+	return false
+end
+
+-- An entry of an account save ({ sv, key, ..., key }) at a place its recipe names
+function R.KeyAllowed(addon, full, me)
+	local r = R.ADDONS[addon]
+	if not r or r.refuse or not r.keys then return false end
+	for _, rule in ipairs(Rules(r.keys)) do
+		if #rule == #full and Covers(rule, full, me) then return true end
+	end
 	return false
 end
 
@@ -222,7 +308,8 @@ function R.Shape(addon, root, value, current, src, me, remap, plain)
 		depth = #root, record = not plain }
 	local only = Only(addon, root, me)
 	if only then
-		local out = type(current) == "table" and current or {}
+		-- (over a copy: the live table is only replaced when the write is checked)
+		local out = type(current) == "table" and U.Copy(current) or {}
 		local any = false
 		for _, rel in ipairs(only) do
 			Each(value, rel, 1, {}, me, function(path, v)
@@ -247,6 +334,10 @@ function R.Shape(addon, root, value, current, src, me, remap, plain)
 		for _, p in ipairs(ctx.dropped) do
 			local own = Get(current, p)
 			if own ~= nil then Set(out, p, U.Copy(own)) end
+		end
+		-- (the new character's own keys the source has not: kept)
+		for k, own in pairs(current) do
+			if out[k] == nil then out[k] = U.Copy(own) end
 		end
 	end
 	return out
@@ -273,28 +364,32 @@ function R.AceName(v, src, me)
 	return me.name .. " - " .. (me.realm or ""), false
 end
 
+-- What cloning writes, without writing: { { path, value } } inside the save.
 -- job: path { "profileKeys" }, key (the source's), newKey (the new character's)
-function R.AceClone(root, job, src, me, remap)
-	if not R.IsAceDB(root) then return false end
+function R.AcePlan(root, job, src, me, remap)
+	if not R.IsAceDB(root) then return nil end
 	local v = root.profileKeys[job.key]
-	if type(v) ~= "string" then return false end
-	if job.share then
-		root.profileKeys[job.newKey] = v
-		return true
-	end
+	if type(v) ~= "string" then return nil end
+	if job.share then return { { { "profileKeys", job.newKey }, v } } end
 	local name, own = R.AceName(v, src, me)
 	local profile = root.profiles[v]
 	if type(profile) == "table" then
-		root.profiles[name] = R.Shape(job.addon, { job.sv, "profiles", v }, profile, nil, src, me, remap, true) or {}
-		root.profileKeys[job.newKey] = name
+		return { { { "profiles", name }, R.Shape(job.addon, { job.sv, "profiles", v }, profile, nil, src, me, remap, true) or {} },
+			{ { "profileKeys", job.newKey }, name } }
 	elseif own then
 		-- (an empty profile is not saved: its own name, empty)
-		root.profileKeys[job.newKey] = name
-	else
-		root.profileKeys[job.newKey] = v
+		return { { { "profileKeys", job.newKey }, name } }
 	end
+	return { { { "profileKeys", job.newKey }, v } }
+end
+
+local function Put(root, writes)
+	if type(root) ~= "table" or not writes then return false end
+	for _, w in ipairs(writes) do Set(root, w[1], w[2]) end
 	return true
 end
+
+function R.AceClone(root, job, src, me, remap) return Put(root, R.AcePlan(root, job, src, me, remap)) end
 
 -- GamepadCompanion ------------------------------------------------------------------------------
 R.GPC_SV = "GamepadCompanionHapticsDB"
@@ -363,17 +458,17 @@ local function StripLearned(vibration)
 	for _, k in ipairs(R.GPC_LEARNED) do vibration[k] = nil end
 end
 
--- A copy of the source's Controls and Feel under the new character's name
-function R.GpcClone(h, job, src, me, remap)
+-- A copy of the source's Controls and Feel under the new character's name:
+-- what it writes, { { path, value } } inside the save (nothing written)
+function R.GpcPlan(h, job, src, me, remap)
 	local p = GpcProfiles(h)
-	if not p then return false end
+	if not p then return nil end
 	local key, use = job.key, p.use[job.key]
 	if type(use) ~= "table" then key, use = R.GpcSource(p.use, src) end
-	if not use or type(p.controls[use.controls]) ~= "table" or type(p.feel[use.feel]) ~= "table" then return false end
+	if not use or type(p.controls[use.controls]) ~= "table" or type(p.feel[use.feel]) ~= "table" then return nil end
 	local newKey = job.newKey or (me.name .. key:sub(#src.name + 1))
 	if job.share then
-		p.use[newKey] = { controls = use.controls, feel = use.feel, guid = me.guid }
-		return true
+		return { { { "profiles", "use", newKey }, { controls = use.controls, feel = use.feel, guid = me.guid } } }
 	end
 	local otherClass = Differ(src.class, me.class)
 	local controls = U.Copy(p.controls[use.controls], remap)
@@ -392,10 +487,10 @@ function R.GpcClone(h, job, src, me, remap)
 	if otherClass then feel.spells = nil end
 	local cname = FreeName(p.controls, me.name)
 	local fname = FreeName(p.feel, me.name)
-	p.controls[cname] = controls
-	p.feel[fname] = feel
-	p.use[newKey] = { controls = cname, feel = fname, guid = me.guid }
-	return true
+	return { { { "profiles", "controls", cname }, controls }, { { "profiles", "feel", fname }, feel },
+		{ { "profiles", "use", newKey }, { controls = cname, feel = fname, guid = me.guid } } }
 end
+
+function R.GpcClone(h, job, src, me, remap) return Put(h, R.GpcPlan(h, job, src, me, remap)) end
 
 return R

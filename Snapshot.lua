@@ -223,18 +223,88 @@ function S.AddonName(i)
 	return name, title
 end
 
-local function AddonList(me)
+S.Plain = Plain
+
+-- The character argument GetAddOnEnableState / EnableAddOn answer to on this
+-- client, or nil. (Forever ignores some forms and then gives the account-wide
+-- state: 1 = on for some characters.) Its reads must be 0 or 2 for every
+-- addon, 2 for the loaded ones, 0 for the ones the game says are disabled,
+-- and differ from the account-wide state somewhere.
+local BOGUS = "Heirloom"
+function S.EnableArg()
+	if S.enableArg ~= nil then return S.enableArg or nil end
 	if not C_AddOns then return nil end
-	local on, known = {}, {}
+	local me = S.Me()
+	if not me then return nil end
+	local list, seen = {}, {}
+	local function Add(v)
+		v = Plain(v)
+		if type(v) == "string" and v ~= "" and not seen[v] then seen[v] = true; list[#list + 1] = v end
+	end
+	Add(Safe(UnitNameUnmodified, "player"))
+	Add(me.name)
+	if type(me.last) == "string" and me.last ~= "" then Add(me.name .. "-" .. me.last) end
+	Add(me.guid)
+	local proven
+	for _, arg in ipairs(list) do
+		local fine, differs = true, false
+		for i = 1, S.AddonCount() do
+			local name = S.AddonName(i)
+			if name then
+				local state = Plain(Safe(C_AddOns.GetAddOnEnableState, name, arg))
+				local known = S.Known(name)
+				if (state ~= 0 and state ~= 2) or (known == true and state ~= 2) or (known == false and state ~= 0) then
+					fine = false
+					break
+				end
+				if state ~= Plain(Safe(C_AddOns.GetAddOnEnableState, name, BOGUS)) then differs = true end
+			end
+		end
+		-- (only one whose reads differ from a made-up one's is surely read as
+		-- this character: a game that ignores it might set every character)
+		if fine and differs then proven = arg; break end
+	end
+	S.enableArg = proven or false
+	return S.enableArg or nil
+end
+
+-- What the game itself says of an addon here: true (loaded), false (disabled
+-- for this character) or nil
+function S.Known(name)
+	if Plain(Safe(C_AddOns.IsAddOnLoaded, name)) == true then return true end
+	local reason = Plain(select(5, Safe(C_AddOns.GetAddOnInfo, name)))
+	if reason == "DISABLED" then return false end
+	return nil
+end
+
+-- On for this character: true, false, or nil (unknown)
+function S.IsOn(name)
+	local known = S.Known(name)
+	if known ~= nil then return known end
+	local arg = S.EnableArg()
+	local state = arg and Plain(Safe(C_AddOns.GetAddOnEnableState, name, arg))
+	if state == 0 then return false end
+	if state == 2 then return true end
+	-- (not loaded, not disabled: load on demand, or waiting for another addon)
+	local _, _, _, loadable, reason = Safe(C_AddOns.GetAddOnInfo, name)
+	reason, loadable = Plain(reason), Plain(loadable)
+	if (type(reason) == "string" and reason ~= "") or loadable == true then return true end
+	return nil
+end
+
+-- sure: decided per addon; unknown: one could not be (the list is not offered)
+local function AddonList()
+	if not C_AddOns then return nil end
+	local on, known, unknown = {}, {}, false
 	for i = 1, S.AddonCount() do
 		local name = S.AddonName(i)
 		if name then
 			known[name] = true
-			local state = Safe(C_AddOns.GetAddOnEnableState, name, me.name)
-			if type(state) == "number" and state > 0 then on[name] = true end
+			local state = S.IsOn(name)
+			if state == true then on[name] = true elseif state == nil then unknown = true end
 		end
 	end
-	return { on = on, known = known }
+	return { on = on, known = known, sure = not unknown or nil, unknown = unknown or nil }
 end
 
 -- An addon's save names: from its .toc when the game gives them, else Known.lua
@@ -287,7 +357,7 @@ function S.Take(db, withSaves, logout)
 	end
 	local realm = Safe(GetRealmName)
 	if type(realm) == "string" and realm ~= "" then db.realm = realm end
-	local list = Safe(AddonList, me)
+	local list = Safe(AddonList)
 	if list then c.addons = list end
 	if withSaves then
 		local saves = Safe(PerCharacter)

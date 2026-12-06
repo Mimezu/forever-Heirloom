@@ -17,6 +17,7 @@ local function Init()
 	db.greeted = type(db.greeted) == "table" and db.greeted or {}
 	db.brought = type(db.brought) == "table" and db.brought or {}
 	db.layoutWait = type(db.layoutWait) == "table" and db.layoutWait or {}
+	db.undo = type(db.undo) == "table" and db.undo or {}
 end
 
 local function HasOthers(guid)
@@ -67,18 +68,34 @@ local function AfterLogin()
 	Watch(me)
 
 	local brought = db.brought[me.guid]
-	if brought and not brought.told then
+	local tell = brought and not brought.told
+	if tell then
 		brought.told = true
-		Say(brought.count .. " brought")
+		Say(brought.count .. " brought · /heirloom undo")
+		if brought.said then Say(brought.said) end
 	end
 	if db.dropped then
 		Say(db.dropped .. " addon saves skipped (addon off)")
 		db.dropped = nil
 	end
+	if db.stopped then
+		Say("Stopped: " .. db.stopped .. " is another character's · nothing written")
+		db.stopped = nil
+	end
+	if db.tooBig then
+		Say("Too big to undo, not brought: " .. table.concat(db.tooBig, ", "))
+		db.tooBig = nil
+	end
+	if db.undone and db.undone[me.guid] then
+		Say("Undone")
+		db.undone = nil
+	end
 
 	if db.pending[me.guid] then
 		A.Finish(db)
 		if A.PendingReady(db) > 0 then UI.Open() end
+	elseif tell and type(db.undo[me.guid]) == "table" and #(db.undo[me.guid].items or {}) > 0 then
+		UI.OpenBrought()
 	elseif fresh and (me.level or 99) <= 10 and not db.greeted[me.guid] and HasOthers(me.guid) then
 		db.greeted[me.guid] = true
 		UI.Open(true)
@@ -112,6 +129,9 @@ SlashCmdList.HEIRLOOM = function(msg)
 			end
 		end
 		Say("No " .. rest)
+	elseif command == "undo" then
+		if InCombatLockdown() then return end
+		if A.Undo(db) then ReloadUI() else Say("Nothing to undo") end
 	else
 		UI.Toggle()
 	end

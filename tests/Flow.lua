@@ -95,6 +95,7 @@ local function RunTimers()
 end
 
 -- The game API for one character ------------------------------------------------------------
+local broken = false -- (a client that reads no character argument)
 local function Game(guid, loaded)
 	local s = server[guid]
 	local w = who[guid]
@@ -194,17 +195,36 @@ local function Game(guid, loaded)
 		return v, "0", n == "accountThing", n ~= "accountThing", false, false, false end }
 	api.GetCVar = function(n) return s.cvars[n] or "0" end
 	api.SetCVar = function(n, v) s.cvars[n] = v; return true end
-	local list = { "Heirloom", "TestAddon", "OffAddon" }
+	local list = { "Heirloom", "TestAddon", "OffAddon", "LeakAddon" }
 	local meta = { TestAddon = { SavedVariables = "TestAddonDB", SavedVariablesPerCharacter = "TestAddonCharDB" },
+		LeakAddon = { SavedVariables = "LeakDB" },
 		OffAddon = { SavedVariablesPerCharacter = "OffAddonCharDB" }, Heirloom = { SavedVariables = "HeirloomDB" } }
 	api.C_AddOns = {
 		GetNumAddOns = function() return #list end,
-		GetAddOnInfo = function(i) return list[i], list[i] end,
-		GetAddOnEnableState = function(n) return (n == "Heirloom" or s.addons[n]) and 2 or 0 end,
+		-- (like Forever: only "Name-Last" is read as a character; any other
+		-- argument gives the account-wide state, 1 = on for some characters)
+		GetAddOnInfo = function(i)
+			local n = type(i) == "number" and list[i] or i
+			local on = n == "Heirloom" or s.addons[n]
+			return n, n, "", on and true or false, (not loaded[n] and not on) and "DISABLED" or nil
+		end,
+		GetAddOnEnableState = function(n, char)
+			if n == "Heirloom" then return 2 end
+			if not broken and char == w[1] .. "-" .. w[2] then return s.addons[n] and 2 or 0 end
+			local some, all = false, true
+			for _, x in pairs(server) do if x.addons[n] then some = true else all = false end end
+			return all and 2 or some and 1 or 0
+		end,
 		IsAddOnLoaded = function(n) return loaded[n] or false end,
 		GetAddOnMetadata = function(n, k) return meta[n] and meta[n][k] end,
-		EnableAddOn = function(n) s.addons[n] = true end,
-		DisableAddOn = function(n) s.addons[n] = nil end,
+		EnableAddOn = function(n, char)
+			if char == nil then for _, x in pairs(server) do x.addons[n] = true end; log.allChars = true
+			elseif not broken and char == w[1] .. "-" .. w[2] then s.addons[n] = true end
+		end,
+		DisableAddOn = function(n, char)
+			if char == nil then for _, x in pairs(server) do x.addons[n] = nil end; log.allChars = true
+			elseif not broken and char == w[1] .. "-" .. w[2] then s.addons[n] = nil end
+		end,
 	}
 	api.CreateFrame = function(_, name, parent)
 		local f = Obj(parent)
@@ -243,6 +263,7 @@ local function Session(guid, loaded, perCharStart)
 	-- saved variables
 	G.HeirloomDB = saved.account.HeirloomDB
 	G.TestAddonDB = saved.account.TestAddonDB or { profileKeys = {}, chars = {} }
+	G.LeakDB = saved.account.LeakDB
 	local pc = saved.perChar[guid] or perCharStart or {}
 	for k, v in pairs(pc) do G[k] = v end
 	local ns = {}
@@ -252,6 +273,9 @@ local function Session(guid, loaded, perCharStart)
 		local good, err = pcall(chunk, "Heirloom", ns)
 		if not good then print("load " .. file .. ": " .. tostring(err)); fail = fail + 1 end
 	end
+	-- TestAddon's recipe: what it may give (LeakAddon has none)
+	ns.R.ADDONS.TestAddon = { pc = { "TestAddonCharDB" }, ace = { "TestAddonDB" },
+		keys = { "TestAddonDB/chars/*", "TestAddonDB/use/*", "TestAddonDB/books/*" } }
 	Fire("ADDON_LOADED", "Heirloom")
 	Fire("PLAYER_ENTERING_WORLD")
 	RunTimers()
@@ -262,15 +286,23 @@ local function Logout(guid)
 	Fire("PLAYER_LOGOUT")
 	saved.account.HeirloomDB = G.HeirloomDB
 	saved.account.TestAddonDB = G.TestAddonDB
+	saved.account.LeakDB = G.LeakDB
 	saved.perChar[guid] = { TestAddonCharDB = G.TestAddonCharDB, OffAddonCharDB = G.OffAddonCharDB }
 end
 
 -- 1. Alberich plays, with his own settings ---------------------------------------------------
 saved.account.TestAddonDB = { profileKeys = { ["Alberich - R"] = "Alberich - R", ["Alberich - "] = "Default" },
-	profiles = { ["Alberich - R"] = { scale = 1.2 } }, chars = { ["Player-1-AAA"] = { x = 1 } }, log = { { who = "Alberich-Noir" } },
+	profiles = { ["Alberich - R"] = { scale = 1.2 } }, log = { { who = "Alberich-Noir" } },
+	chars = { ["Player-1-AAA"] = { x = 1 }, ["Player-1-BBB"] = { x = 0, mine = true } },
 	use = { ["Alberich-R"] = { feel = "Alberich" } },
 	-- (like CompanionJournal: a book keyed by the character, and its name stored elsewhere)
 	books = { ["alberich-noir"] = { pages = 3, owner = "alberich-noir" } }, meta = { uniqueName = "alberich-noir" } }
+-- (the 0.2 incident: an addon without a recipe keeping a character's journal
+-- under a squashed key, its owner's name inside)
+saved.account.LeakDB = { characters = {
+	["alberich-noir"] = { uniqueName = "alberich-noir", pages = 9 },
+	["alberich-r"] = { uniqueName = "alberich-noir", pages = 9 },
+	["celes-aria"] = { uniqueName = "celes-aria", pages = 1 } } }
 local ns = Session("Player-1-AAA", { Heirloom = true, TestAddon = true, OffAddon = true },
 	{ TestAddonCharDB = { opt = "alb" }, OffAddonCharDB = { off = "alb" } })
 local db = G.HeirloomDB
@@ -335,6 +367,15 @@ ok(confirm.share.text:GetText() == "Profiles: Shared" and state.share, "profiles
 confirm.share:Click()
 ok(not state.share, "profiles: own copy again")
 ok(not confirm.hint:IsShown(), "no legacy layout note")
+local testLine
+for _, line in ipairs(confirm.lines) do
+	local t = line:IsShown() and line.left:GetText()
+	if t and t:find("^TestAddon") then testLine = t end
+end
+ok(testLine and testLine:find("TestAddon · ", 1, true), "preview names what changes: " .. tostring(testLine))
+local leak = false
+for _, e in ipairs(state.cats[state.src].addons) do if e.name == "LeakAddon" then leak = true end end
+ok(not leak, "an addon without a recipe: nothing from its account save")
 confirm.go:Click()
 ok(log.reloaded, "reloaded")
 local cel = server["Player-1-BBB"]
@@ -351,11 +392,19 @@ ok(cel.actions[2] and cel.actions[2][1] == "macro" and cel.actions[3][1] == "ite
 ok(cel.chat[1][2] == 14 and cel.chat[1][4][2] == "GUILD" and cel.chat[1][5][1] == "Trade", "chat")
 ok(cel.cvars.nameplateMaxDistance == "150", "options")
 ok(cel.addons.OffAddon, "addon list enabled OffAddon")
+ok(not log.allChars, "addon list never for every character")
+ok(server["Player-1-AAA"].addons.TestAddon and server["Player-1-AAA"].addons.OffAddon, "Alberich's list untouched")
 ok(cel.ldb.TestAddon.minimapPos == 200 and not cel.ldb.TestAddon.hide, "LibDBIcon button angle and shown")
 ok(cel.narci[1] == "RIGHT" and cel.narci[4] == -10 and cel.userPlaced, "placed button moved and kept")
 Logout("Player-1-BBB")
 local acc = saved.account.TestAddonDB
 ok(acc.chars["Player-1-BBB"] and acc.chars["Player-1-BBB"].x == 1, "keyed entry copied")
+ok(acc.chars["Player-1-BBB"].mine == true, "the new character's own keys kept")
+local lk = saved.account.LeakDB.characters
+ok(lk["celes-aria"].pages == 1 and lk["celes-aria"].uniqueName == "celes-aria" and lk["alberich-noir"].pages == 9
+	and lk["alberich-r"].uniqueName == "alberich-noir", "CJ incident: an addon without a recipe never copied")
+local undo = saved.account.HeirloomDB.undo["Player-1-BBB"]
+ok(undo and #undo.items > 0 and undo.labels.TestAddon, "undo kept")
 ok(acc.profileKeys["Celes - R"] == "Celes - R", "profile key remapped")
 ok(acc.profiles["Celes - R"] and acc.profiles["Celes - R"].scale == 1.2, "profile copied")
 ok(acc.profileKeys["Celes - "] == "Default", "blank-realm key copied")
@@ -377,7 +426,8 @@ tickers[1].fn()
 ok(cel.activeBy.pad == 2 + 1 + 2, "gamepad layout selected in gamepad mode")
 ok(G.HeirloomDB.layoutWait["Player-1-BBB"] == nil, "wait done")
 win, confirm = ns.UI.Parts()
-ok(log.printed and log.printed:find("10 brought"), "told what came: " .. tostring(log.printed))
+ok(log.printed and log.printed:find("10 brought", 1, true) and log.printed:find("/heirloom undo", 1, true),
+	"told what came: " .. tostring(log.printed))
 ok(win and win:IsShown() and confirm:IsShown() and confirm.go.text:GetText() == "Finish", "finish offered")
 confirm.go:Click()
 ok(log.reloaded, "finish reloads")
@@ -390,6 +440,36 @@ ns = Session("Player-1-AAA", { Heirloom = true, TestAddon = true, OffAddon = tru
 win = ns.UI.Parts()
 ok(not win, "no window for Alberich")
 ok(G.HeirloomDB.chars["Player-1-BBB"].name == "Celes", "Celes kept")
+
+-- 5. Celes undoes the bring (a client without a per-character addon list) ----------------------------
+broken = true
+log = {}
+ns = Session("Player-1-BBB", { Heirloom = true, TestAddon = true, OffAddon = true })
+G.SlashCmdList.HEIRLOOM("")
+win, confirm, rows, cards, state = ns.UI.Parts()
+local list = state.cats[state.src].list
+ok(not list.avail and list.detail == "Not supported", "addon list: not supported")
+ns.UI.OpenBrought()
+ok(confirm:IsShown() and confirm.title:GetText() == "Brought" and confirm.back.text:GetText() == "Undo", "brought card with Undo")
+confirm.back:Click()
+ok(log.reloaded, "undo reloads")
+Logout("Player-1-BBB")
+acc = saved.account.TestAddonDB
+ok(acc.chars["Player-1-BBB"].x == 0 and acc.chars["Player-1-BBB"].mine == true, "undo: own entry back")
+ok(acc.profileKeys["Celes - R"] == nil and acc.profiles["Celes - R"] == nil and acc.profileKeys["Celes - "] == nil,
+	"undo: profile and keys gone")
+ok(acc.books["celes-aria"] == nil and acc.use["Celes-R"] == nil, "undo: copied entries gone")
+ok(saved.perChar["Player-1-BBB"].TestAddonCharDB.opt == "fresh", "undo: per-char save back")
+ok(saved.perChar["Player-1-BBB"].OffAddonCharDB == nil, "undo: finished save gone too")
+ok(acc.profiles["Alberich - R"].scale == 1.2 and acc.chars["Player-1-AAA"].x == 1 and acc.books["alberich-noir"].pages == 3,
+	"undo: source untouched")
+ok(saved.account.HeirloomDB.undo["Player-1-BBB"] == nil, "one undo, used")
+log = {}
+ns = Session("Player-1-BBB", { Heirloom = true, TestAddon = true, OffAddon = true })
+ok(log.printed and log.printed:find("Undone", 1, true), "told: undone")
+G.SlashCmdList.HEIRLOOM("undo")
+ok(not log.reloaded and log.printed:find("Nothing to undo", 1, true), "nothing more to undo")
+broken = false
 
 print(("Flow: %d passed, %d failed"):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)

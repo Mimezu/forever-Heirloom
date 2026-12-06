@@ -179,7 +179,12 @@ local function Cat(guid)
 			return out
 		end
 		local realm = RealmOf(guid)
-		state.cats[guid] = C.Build(U.WithRealm(DB().chars[guid], realm), U.WithRealm(me, realm), addons, saves)
+		local cat = C.Build(U.WithRealm(DB().chars[guid], realm), U.WithRealm(me, realm), addons, saves, A.APIParts)
+		-- (the addon list only where this client lets it be set for one character)
+		if cat.list.avail and not S.EnableArg() then
+			cat.list.avail, cat.list.detail = false, "Not supported"
+		end
+		state.cats[guid] = cat
 	end
 	return state.cats[guid]
 end
@@ -475,9 +480,9 @@ local function PaintShare()
 	confirm.share:SetSize(confirm.share.text:GetStringWidth() + 12, 20)
 end
 
-local function ShowConfirm(finish)
-	local list = finish and {} or Chosen()
-	confirm.finish = finish
+local function ShowConfirm(finish, brought)
+	local list = (finish or brought) and {} or Chosen()
+	confirm.finish, confirm.brought = finish, brought
 	if finish then
 		confirm.title:SetText("Almost there")
 		confirm.lines[1].left:SetText(finish .. " addon saves left")
@@ -487,13 +492,51 @@ local function ShowConfirm(finish)
 		confirm.note:SetText("Reloads")
 		confirm.go.text:SetText("Finish")
 		confirm.back.text:SetText("Later")
+	elseif brought then
+		-- after a bring: what changed, and Undo
+		confirm.title:SetText("Brought")
+		local labels = {}
+		for label in pairs(brought.labels or {}) do labels[#labels + 1] = label end
+		table.sort(labels, function(x, y) return x:lower() < y:lower() end)
+		for i = 1, LINES do
+			local line, label = confirm.lines[i], labels[i]
+			line:SetShown(label ~= nil)
+			if label then line.left:SetText(label); line.right:SetText("") end
+		end
+		if #labels > LINES then
+			confirm.lines[LINES].left:SetText("+" .. (#labels - LINES + 1) .. " more")
+		end
+		list = labels
+		confirm.note:SetText("Undo: addon settings · Reloads")
+		confirm.go.text:SetText("Keep")
+		confirm.back.text:SetText("Undo")
 	else
 		confirm.title:SetText("Bring " .. #list)
+		-- (what each addon changes, in a few words; too big to undo: left out)
+		local preview = A.Preview(DB(), state.picks, state.cats, RealmOf, state.share)
+		local what = {}
+		for _, c in ipairs(preview.changes) do
+			local parts = c[2]
+			local text = parts[1] or ""
+			if #parts > 1 then text = text .. " +" .. (#parts - 1) end
+			what[c[1]] = text
+		end
+		local big = {}
+		for _, label in ipairs(preview.big) do big[label] = true end
+		state.stop = preview.stop
 		for i = 1, LINES do
 			local line, entry = confirm.lines[i], list[i]
 			line:SetShown(entry ~= nil)
 			if entry then
-				line.left:SetText(entry[1])
+				local left = entry[1]
+				if entry.addon and big[left] then
+					left = left .. " · Too big to undo"
+				elseif entry.addon and what[left] then
+					left = left .. " · " .. what[left]
+				elseif entry.addon then
+					left = left .. " · Nothing"
+				end
+				line.left:SetText(left)
 				line.right:SetText(Name(entry[2]))
 			end
 		end
@@ -501,17 +544,18 @@ local function ShowConfirm(finish)
 			confirm.lines[LINES].left:SetText("+" .. (#list - LINES + 1) .. " more")
 			confirm.lines[LINES].right:SetText("")
 		end
-		confirm.note:SetText("Replaces this character's own · Reloads")
+		confirm.note:SetText(state.stop and ("Stopped: " .. tostring(state.stop)) or "Replaces this character's own · Reloads")
 		confirm.go.text:SetText("Bring")
 		confirm.back.text:SetText("Back")
 	end
-	local profiles = not finish and PicksProfiles()
-	local legacy = not finish and LegacyLayout()
+	confirm.go:SetEnabled(not (state.stop and not finish and not brought))
+	local profiles = not finish and not brought and PicksProfiles()
+	local legacy = not finish and not brought and LegacyLayout()
 	confirm.share:SetShown(profiles and true or false)
 	if profiles then PaintShare() end
 	confirm.hint:SetShown(legacy and true or false)
 	if legacy then confirm.hint:SetText("Layout per mode: log in on " .. legacy .. " once") end
-	local shown = finish and 1 or math.min(#list, LINES)
+	local shown = finish and 1 or math.max(1, math.min(#list, LINES))
 	confirm.card:SetHeight(150 + shown * 20 + (profiles and 30 or 0) + (legacy and 18 or 0))
 	confirm:Show()
 	Play("IG_MAINMENU_OPEN")
@@ -524,9 +568,19 @@ local function Go()
 		ReloadUI()
 		return
 	end
-	if A.Bring(DB(), state.picks, state.cats, RealmOf, state.share) then
+	if confirm.brought then
+		confirm:Hide()
+		win:Hide()
+		return
+	end
+	if state.stop then return end
+	local ok, why = A.Bring(DB(), state.picks, state.cats, RealmOf, state.share)
+	if ok then
 		Play("IG_BACKPACK_OPEN")
 		ReloadUI()
+	elseif why then
+		confirm.note:SetText(why)
+		confirm.go:SetEnabled(false)
 	end
 end
 
@@ -778,7 +832,13 @@ local function Build()
 	confirm.go:SetScript("OnClick", Go)
 	confirm.back = Button(card, "Back", false, 150)
 	confirm.back:SetPoint("BOTTOMLEFT", card, "BOTTOM", 6, 16)
-	confirm.back:SetScript("OnClick", function() confirm:Hide(); Play("IG_MAINMENU_CLOSE"); if pad then pad:Rescope(win.bring) end end)
+	confirm.back:SetScript("OnClick", function()
+		if confirm.brought then
+			if not InCombatLockdown() and A.Undo(DB()) then ReloadUI() end
+			return
+		end
+		confirm:Hide(); Play("IG_MAINMENU_CLOSE"); if pad then pad:Rescope(win.bring) end
+	end)
 
 	win:SetScript("OnHide", function() Play("IG_CHARACTER_INFO_CLOSE") end)
 	win:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -872,6 +932,13 @@ function UI.Open(auto)
 	Play("IG_CHARACTER_INFO_OPEN")
 	local pending = A.PendingReady(DB())
 	if pending > 0 then ShowConfirm(pending) end
+end
+
+-- After a bring: the card with what changed, and Undo
+function UI.OpenBrought()
+	UI.Open()
+	local undo = me and type(DB().undo) == "table" and DB().undo[me.guid]
+	if win and type(undo) == "table" and not confirm:IsShown() then ShowConfirm(nil, undo) end
 end
 
 -- (tests)

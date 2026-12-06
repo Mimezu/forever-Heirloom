@@ -219,6 +219,41 @@ function U.Restore(current, snap, remap)
 	return out
 end
 
+-- Deep equal (plain values and tables)
+function U.Same(a, b, seen)
+	if a == b then return true end
+	if type(a) ~= "table" or type(b) ~= "table" then return false end
+	seen = seen or {}
+	if seen[a] == b then return true end
+	seen[a] = b
+	for k, v in pairs(a) do if not U.Same(v, b[k], seen) then return false end end
+	for k in pairs(b) do if a[k] == nil then return false end end
+	return true
+end
+
+-- The keys of other characters: every form of each, less the target's own
+-- (two characters of one name share "Name-"; that key is the target's too).
+-- chars: a list of characters (the source among them).
+function U.Foreign(target, chars)
+	local own, out = {}, {}
+	for _, f in pairs(U.Forms(target)) do own[f] = true end
+	for _, c in ipairs(chars) do
+		if type(c) == "table" and c.guid ~= target.guid then
+			for _, f in pairs(U.Forms(c)) do if not own[f] then out[f] = true end end
+		end
+	end
+	return out
+end
+
+-- A key that names another character: one of its forms, or "x@form" / "form@x"
+function U.IsForeign(foreign, key)
+	if type(key) ~= "string" then return false end
+	if foreign[key] then return true end
+	local at = key:find("@", 1, true)
+	if at then return foreign[key:sub(1, at - 1)] == true or foreign[key:sub(at + 1)] == true end
+	return false
+end
+
 -- Walk to a table by path (create: make missing tables).
 function U.Walk(root, path, create)
 	local t = root

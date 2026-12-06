@@ -133,6 +133,23 @@ copied pointer).
 - Out of scope: Halo owned rings, the BindCards character set, TMG's
   account settings.
 
+### Done in 0.4.0
+
+- Allow-list: every installed addon has a recipe (refused, account-wide, or
+  what may come: `pc`, `keys`, `ace`, `api`). Account saves give only at the
+  places a recipe names; an addon without one gives at most a tiny whole
+  per-character save. Regression test: the 0.2 CompanionJournal incident.
+- Guard: every write is staged first; a write under another character's key
+  (any form, `x@form` too) stops the whole bring, nothing written. The new
+  character's own keys are never removed; staging never touches live tables.
+- Undo: the values each write replaces are kept in `HeirloomDB.undo[guid]`
+  (one per character, capped; a part too big to keep is not brought).
+- Halo `CopyOwnedRings` and BindCards `CopyCharacterSetFrom` are called when
+  present (pcall), their changes kept for Undo.
+- Addon list: decided per addon from the game (loaded, `DISABLED`), never from
+  the account-wide state; set only with a character argument proven to be read
+  as this character. 0.3 lists with every addon on are not offered.
+
 ## Smaller addon fixes found
 
 - **TMG:** stamp the GUID on each `chars` record. Key `houses` and

@@ -261,7 +261,7 @@ ok(pc.controls.Pala.char.keys.PAD2.base == "spell:19740" and pc.controls.Pala.ch
 ok(pc.controls.Pala.char.navLog == nil, "GPC history stripped, same class too")
 
 -- 3. Faction-bound ---------------------------------------------------------------------------------
-R.ADDONS.Test = { factionBound = { "TestDB/houses/*" } }
+R.ADDONS.Test = { keys = { "TestDB/houses/*" }, factionBound = { "TestDB/houses/*" } }
 local fsaves = { Test = { TestDB = { houses = { ["Alberich-Noir"] = { h = 1 } } } } }
 local function Has(me)
 	local s = U.WithRealm(alb, REALM)
@@ -316,6 +316,173 @@ active = 1
 S.lastStyle = "pad"
 S.Take(db, false, true)
 ok(db.chars["Player-1-AAA"].game.editMode.activeBy.pad.preset == 1, "logout in the same mode: taken")
+
+-- 5. Allow-list: an addon gives only what its recipe names --------------------------------------
+local function Only(name, tables, snaps, me)
+	local s = U.WithRealm(alb, REALM)
+	s.saves = snaps or {}
+	return C.Build(s, me or mime, { { name = name, loaded = true } }, function() return tables or {} end)
+end
+-- the 0.2 incident: CompanionJournal-like data in an addon without a recipe
+local journal = { characters = { ["alberich-camwowus2realm11rp"] = { uniqueName = "alberich-noir", pages = 40 },
+	["mime-camwowus2realm11rp"] = { uniqueName = "mime-silverstring", pages = 2 } } }
+ok(not Entry(Only("Journalish", { JournalishDB = journal }), "Journalish"), "CJ incident: no recipe, nothing offered")
+for k in pairs(G) do if k ~= "_G" then G[k] = nil end end
+G.JournalishDB = journal
+local forged = { kind = "key", addon = "Journalish", sv = "JournalishDB", path = { "characters" },
+	key = "alberich-camwowus2realm11rp", newKey = "mime-camwowus2realm11rp", from = U.WithRealm(alb, REALM), to = U.WithRealm(mime, REALM) }
+ok(not A.WriteSave(forged, { chars = {} }, mime), "CJ incident: a forged job writes nothing")
+ok(journal.characters["mime-camwowus2realm11rp"].uniqueName == "mime-silverstring"
+	and journal.characters["mime-camwowus2realm11rp"].pages == 2, "CJ incident: her journal stays hers")
+ok(journal.characters["alberich-camwowus2realm11rp"].pages == 40, "CJ incident: his journal stays his")
+-- known addons: only the places named
+ok(not Part(Only("Halo", { HaloDB = { window = { folders = { ["Alberich-Noir"] = 1 } } } }), "Halo", function() return true end),
+	"Halo: no keyed entries")
+-- unknown per-character saves: tiny only, whole only
+local tiny = { Unknown = { UnknownCharDB = { full = true, data = { scale = 2 }, size = 1 } } }
+ok(Part(Only("Unknown", {}, tiny), "Unknown", function(x) return x.kind == "pc" end), "unknown tiny per-char save offered")
+local big = {}
+for i = 1, U.DEFAULT_CAP + 10 do big["k" .. i] = i end
+local bigSnap = { Unknown = { UnknownCharDB = { full = true, data = big } } }
+ok(not Entry(Only("Unknown", {}, bigSnap), "Unknown"), "unknown big per-char save never")
+local part = { Unknown = { UnknownCharDB = { full = false, data = { scale = 2 }, dropped = 3 } } }
+ok(not Entry(Only("Unknown", {}, part), "Unknown"), "unknown partial per-char save never")
+ok(not Entry(Only("ForeverProfiteer", {}, { ForeverProfiteer = { ForeverProfiteerCharDB = { full = true, data = { a = 1 } } } }),
+	"ForeverProfiteer"), "refused per-char save never")
+ok(not Entry(Only("FloatingMap", {}, { FloatingMap = { FloatingMapCharDB = { full = true, data = { a = 1 } } } }), "FloatingMap"),
+	"known addon: per-char save only when named")
+-- every addon with saves is decided by a recipe (Known.lua)
+G.ns_dummy = nil
+local kns = {}
+local kchunk = assert(loadfile("Known.lua"))
+kchunk("Heirloom", kns)
+local missing = {}
+for name in pairs(kns.KNOWN) do if R.ADDONS[name] == nil then missing[#missing + 1] = name end end
+table.sort(missing)
+ok(#missing == 0, "a recipe for every installed addon with saves: " .. table.concat(missing, ", "))
+
+-- 6. Source guard: never a write under another character's key -----------------------------------
+local chars = { [alb.guid] = alb, [mime.guid] = mime, [pal.guid] = pal }
+local function Fresh()
+	for k in pairs(G) do if k ~= "_G" then G[k] = nil end end
+	G.ResonanceForeverDB = { characters = { ["Alberich-Noir"] = { cards = { 1 } }, ["Pala-Din"] = { cards = { 7 } } } }
+	return G.ResonanceForeverDB
+end
+local rdb = Fresh()
+local bad = { kind = "key", addon = "Resonance", sv = "ResonanceForeverDB", path = { "characters" }, key = "Alberich-Noir",
+	newKey = "Pala-Din", from = U.WithRealm(alb, REALM), to = U.WithRealm(pal, REALM) }
+-- (to Pala the key is hers: fine; written for Mime, it is another character's)
+local wrong = {}
+for k, v in pairs(bad) do wrong[k] = v end
+-- (Mime as a paladin: Resonance cards are class-bound)
+wrong.to = U.WithRealm(mime, REALM)
+wrong.to.class = "PALADIN"
+local okw, why = A.WriteSave(wrong, { chars = chars }, mime)
+ok(not okw and why == "Pala-Din" and rdb.characters["Pala-Din"].cards[1] == 7, "guard: another character's key stops it")
+local source = {}
+for k, v in pairs(bad) do source[k] = v end
+source.newKey, source.to = "Alberich-Noir", U.WithRealm(pal, REALM)
+okw = A.WriteSave(source, { chars = chars }, pal)
+ok(not okw and rdb.characters["Alberich-Noir"].cards[1] == 1, "guard: the source's key stops it")
+-- one bad job stops them all: nothing written
+rdb = Fresh()
+G.RPVoiceCharDB = { tone = "mine" }
+local db6 = { chars = chars }
+local goodJob = { kind = "pc", addon = "RPVoice", sv = "RPVoiceCharDB", from = src, to = U.WithRealm(mime, REALM) }
+local saveLoaded = A.Loaded
+A.Loaded = function() return true end
+local _, stop = A.WriteSaves({ goodJob, wrong }, db6, mime)
+A.Loaded = saveLoaded
+ok(stop == "Pala-Din" and G.RPVoiceCharDB.tone == "mine" and rdb.characters["Pala-Din"].cards[1] == 7
+	and rdb.characters["Mime-Silverstring"] == nil, "guard: one bad write, nothing written")
+ok(U.IsForeign(U.Foreign(mime, { alb }), "activeProfile@Alberich Noir"), "guard: prefix@ keys")
+-- two characters of one name: "Name-" is the target's own key too
+local mime2 = { guid = "Player-1-MM2", name = "Mime", last = "Other", realm = REALM, nrealm = alb.nrealm }
+local f2 = U.Foreign(mime, { mime2 })
+ok(not f2["Mime-"] and not f2["Mime - "] and f2["Mime-Other"] and f2["Player-1-MM2"], "guard: shared name keys stay the target's")
+
+-- 7. Target guard and Undo ---------------------------------------------------------------------------
+for k in pairs(G) do if k ~= "_G" then G[k] = nil end end
+G.WardrobeTimeCapsuleDB = { forever = { characters = {
+	["Player-1-AAA"] = { auto = true, entries = { { level = 2 } } },
+	["Player-1-MMM"] = { auto = false, entries = { { level = 1 } }, name = "Mime" } } } }
+local mineBefore = G.WardrobeTimeCapsuleDB.forever.characters["Player-1-MMM"]
+local wjob = { kind = "key", addon = "WardrobeTimeCapsule", sv = "WardrobeTimeCapsuleDB", path = { "forever", "characters" },
+	key = "Player-1-AAA", newKey = "Player-1-MMM", from = U.WithRealm(alb, REALM), to = U.WithRealm(mime, REALM) }
+local staged = A.Stage(wjob, { chars = chars }, mime)
+ok(staged and mineBefore.auto == false, "staging changes nothing live")
+local db7 = { chars = chars }
+ok(A.WriteSave(wjob, db7, mime), "WTC written")
+local mineNow = G.WardrobeTimeCapsuleDB.forever.characters["Player-1-MMM"]
+ok(mineNow.auto == true and mineNow.entries[1].level == 1 and mineNow.name == "Mime", "target's own album and name kept")
+-- (and a per-character save: her own keys stay)
+G.GearGlanceCharDB = { sellItems = { 5 }, mineOnly = 1 }
+ok(A.WriteSave({ kind = "pc", addon = "GearGlance", sv = "GearGlanceCharDB", from = src, to = mime }, db7, mime), "GG written")
+ok(G.GearGlanceCharDB.compact == true and G.GearGlanceCharDB.mineOnly == 1 and G.GearGlanceCharDB.sellItems[1] == 5,
+	"per-char: her own keys and data kept")
+local u = db7.undo[mime.guid]
+ok(u and #u.items == 2 and u.labels.WardrobeTimeCapsule and u.labels.GearGlance, "undo items kept")
+ok(A.Restore(db7, mime), "undo restores")
+local back = G.WardrobeTimeCapsuleDB.forever.characters["Player-1-MMM"]
+ok(back.auto == false and back.entries[1].level == 1 and back.name == "Mime", "undo: her entry exactly back")
+ok(G.GearGlanceCharDB.compact == nil and G.GearGlanceCharDB.mineOnly == 1, "undo: per-char save back")
+ok(G.WardrobeTimeCapsuleDB.forever.characters["Player-1-AAA"].auto == true, "undo: source untouched")
+ok(db7.undo[mime.guid] == nil and not A.Restore(db7, mime), "one undo, used")
+-- too big to keep for Undo: not brought
+for k in pairs(G) do if k ~= "_G" then G[k] = nil end end
+local huge = { auto = false, entries = {} }
+for i = 1, U.UNDO_PART_CAP + 5 do huge.entries[i] = i end
+G.WardrobeTimeCapsuleDB = { forever = { characters = { ["Player-1-AAA"] = { auto = true }, ["Player-1-MMM"] = huge } } }
+local db8 = { chars = chars }
+A.WriteSave(wjob, db8, mime)
+ok(G.WardrobeTimeCapsuleDB.forever.characters["Player-1-MMM"].auto == false and db8.tooBig and db8.tooBig[1] == "WardrobeTimeCapsule",
+	"too big to undo: not brought, said")
+
+-- 8. Own copy functions (BindCards, Halo), only when present -----------------------------------------
+for k in pairs(G) do if k ~= "_G" then G[k] = nil end end
+G.BindCardsDB = { profiles = {
+	pa = { id = "pa", binderId = "character", ownerKey = alb.guid, cards = { { id = "c1" } } },
+	pm = { id = "pm", binderId = "character", ownerKey = mime.guid, cards = { { id = "own" } } } },
+	selections = { characters = { [alb.guid] = { characterProfileId = "pa" }, [mime.guid] = { characterProfileId = "pm" } } } }
+local copied
+G.BindCards = { CHARACTER_BINDER_ID = "character", db = G.BindCardsDB,
+	GetSelectedProfileSet = function(self) return self.db.profiles.pm end,
+	CopyCharacterSetFrom = function(self, id) copied = id; self.db.profiles.pm.cards = { { id = "new" } }; return self.db.profiles.pm end }
+local bcParts = A.APIParts("BindCards", alb, mime)
+ok(#bcParts == 1 and bcParts[1].key == "pa" and bcParts[1].label == "Character set", "BindCards set offered")
+local items = A.API.bindcards:run({ key = "pa" }, alb, mime)
+ok(copied == "pa" and items and items[1].value.cards[1].id == "own", "BindCards copy called, her set kept for undo")
+local db9 = { chars = chars, undo = { [mime.guid] = { items = items, labels = {} } } }
+A.Restore(db9, mime)
+ok(G.BindCardsDB.profiles.pm.cards[1].id == "own" and G.BindCardsDB.profiles.pa.cards[1].id == "c1", "BindCards undo")
+G.BindCards.CopyCharacterSetFrom = nil
+ok(#A.APIParts("BindCards", alb, mime) == 0, "BindCards without the function: nothing")
+G.HaloDB = { rings = { { id = 1, owner = "Alberich-Noir" }, { id = 2 }, { id = 3, owner = "Mime-Silverstring" } } }
+local calls
+G.Halo = { db = G.HaloDB, CharacterKey = function() return "Mime-Silverstring" end,
+	CopyOwnedRings = function(from, to)
+		calls = from .. ">" .. to
+		table.insert(G.HaloDB.rings, { id = 9, owner = to })
+	end }
+local hp = A.APIParts("Halo", alb, mime)
+ok(#hp == 1 and hp[1].key == "Alberich-Noir" and hp[1].size == 1, "Halo rings offered")
+items = A.API.halo:run({ key = "Alberich-Noir" }, alb, mime)
+ok(calls == "Alberich-Noir>Mime-Silverstring" and items and items[1].remove[1] == 9, "Halo copy called, new rings kept for undo")
+A.Restore({ chars = chars, undo = { [mime.guid] = { items = items, labels = {} } } }, mime)
+ok(#G.HaloDB.rings == 3 and G.HaloDB.rings[3].id == 3, "Halo undo: only the copies removed")
+G.Halo.CharacterKey = function() return "Alberich-Noir" end
+calls = nil
+ok(A.API.halo:run({ key = "Alberich-Noir" }, alb, mime) == nil and calls == nil, "Halo: never into another character's key")
+
+-- 9. Addon list: the 0.3 snapshot that saw every addon on --------------------------------------------
+local all = { on = {}, known = {} }
+for i = 1, 20 do all.on["A" .. i] = true; all.known["A" .. i] = true end
+ok(not C.ListSure(all), "suspect old list: not offered")
+all.sure = true
+ok(C.ListSure(all), "a new list with all on: offered")
+ok(not C.ListSure({ on = {}, known = { A = true }, unknown = true }), "unknown list: not offered")
+ok(C.ListSure({ on = { A = true }, known = { A = true, B = true } }), "old list with some off: offered")
+ok(C.Build({ addons = all, game = {} }, mime, {}, nil).byId["a:list"].avail, "catalog: list item")
 
 print(("Recipes: %d passed, %d failed"):format(pass, fail))
 os.exit(fail == 0 and 0 or 1)

@@ -209,12 +209,14 @@ local function StateOf(m)
 	return "off"
 end
 
-local function PickAddon(entry, on)
+-- on: tick its settings parts; an addon with none (history only) gets all of
+-- them only on a click of its own (auto: never)
+local function PickAddon(entry, on, auto)
 	if on then
 		local any = false
 		for _, part in ipairs(entry.parts) do if part.default then any = true end end
 		for _, part in ipairs(entry.parts) do
-			if part.default or not any then state.picks[part.id] = state.src end
+			if part.default or (not any and not auto) then state.picks[part.id] = state.src end
 		end
 	else
 		for _, part in ipairs(entry.parts) do
@@ -228,7 +230,7 @@ local function Preselect()
 	if not cat then return end
 	for _, item in ipairs(cat.game) do if item.avail then state.picks[item.id] = state.src end end
 	if cat.list.avail then state.picks[cat.list.id] = state.src end
-	for _, entry in ipairs(cat.addons) do PickAddon(entry, true) end
+	for _, entry in ipairs(cat.addons) do PickAddon(entry, true, true) end
 end
 
 -- Catalogs for every character a pick comes from

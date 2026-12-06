@@ -295,6 +295,10 @@ local win, confirm, rows, cards, state = ns.UI.Parts()
 ok(win and win:IsShown(), "window opens on a new character")
 ok(state.src == "Player-1-AAA", "source is Alberich")
 ok(cards[1]:IsShown() and cards[1].guid == "Player-1-AAA", "card")
+-- a history-only addon is never ticked by itself
+local hist = { id = "addon:Hist", name = "Hist", label = "Hist", parts = { { id = "p:Hist:x", default = false } } }
+table.insert(state.cats[state.src].addons, hist)
+win.bring:GetParent() -- (no-op)
 local n = ns.UI.Count()
 ok(n == 10, "preselected count " .. n) -- 7 game + list + TestAddon + OffAddon
 -- the row model: head, 6 game, head, list, 2 addons

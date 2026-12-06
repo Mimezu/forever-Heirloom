@@ -13,26 +13,30 @@ for k, v in pairs(_G) do REAL[k] = v end
 -- The "server": what each character has on Blizzard's side --------------------------------
 local server = {
 	["Player-1-AAA"] = {
-		layouts = { { layoutName = "Alberich Native", layoutType = 2, systems = { { system = 1 } } } },
-		active = 4, -- presets 1-2, Shared 3, Alberich Native 4
+		layouts = { { layoutName = "Alberich Native", layoutType = 2, systems = { { system = 1 } } },
+			{ layoutName = "Alberich Gamepad", layoutType = 2, systems = {} } },
+		-- presets 1-2, Shared 3, Alberich Native 4, Alberich Gamepad 5; one active per mode
+		style = "pad", activeBy = { kbm = 4, pad = 5 },
 		bindSet = 2, bindings = { { "MOVEFORWARD", "W" }, { "JUMP", "SPACE", "PAD1" } },
 		macros = { { name = "Mount", icon = 1, body = "/cast Horse" } },
 		actions = { [1] = { "spell", 6603 }, [2] = { "macro", 121 }, [3] = { "item", 6948 }, [4] = { "spell", 999 } },
 		chat = { { "General", 14, true, { "SAY", "GUILD" }, { "Trade", 2 } } },
 		cvars = { nameplateMaxDistance = "150", trackedQuests = "v21" },
 		addons = { TestAddon = true, OffAddon = true },
+		ldb = { TestAddon = { minimapPos = 200 } }, narci = { "RIGHT", "Minimap", "RIGHT", -10, 5 },
 	},
 	["Player-1-BBB"] = {
-		layouts = {}, active = 1, bindSet = 1, bindings = { { "MOVEFORWARD", "W" } }, macros = {},
+		layouts = {}, style = "kbm", activeBy = {}, bindSet = 1, bindings = { { "MOVEFORWARD", "W" } }, macros = {},
 		actions = { [1] = { "spell", 6603 } }, chat = { { "General", 12, true, { "SAY" }, {} } },
 		cvars = {}, addons = { TestAddon = true },
+		ldb = { TestAddon = { minimapPos = 45, hide = true } }, narci = { "TOP", "Minimap", "TOP", 0, 0 },
 	},
 }
 local who = { ["Player-1-AAA"] = { "Alberich", "Noir", "PALADIN", "Dwarf", 36 },
 	["Player-1-BBB"] = { "Celes", "Aria", "PRIEST", "Human", 1 } }
 
 -- Mock frames ----------------------------------------------------------------------------
-local frames, timers, log = {}, {}, {}
+local frames, timers, log, tickers = {}, {}, {}, {}
 local M = {}
 local function Obj(parent)
 	local o = { _shown = true, _scripts = {}, _events = {}, _parent = parent, _enabled = true }
@@ -103,8 +107,9 @@ local function Game(guid, loaded)
 	api.UnitRace = function() return w[4] end
 	api.UnitLevel = function() return w[5] end
 	api.UnitFactionGroup = function() return "Alliance" end
-	api.GetRealmName = function() return "R" end
-	api.GetNormalizedRealmName = function() return "R" end
+	-- (Forever: addons get a blank realm)
+	api.GetRealmName = function() return "" end
+	api.GetNormalizedRealmName = function() return "" end
 	api.time = os.time
 	api.issecretvalue = nil
 	api.Enum = { EditModeLayoutType = { Preset = 0, Account = 1, Character = 2 }, ConsoleCommandType = { Cvar = 0 } }
@@ -113,14 +118,31 @@ local function Game(guid, loaded)
 		GetLayouts = function()
 			local l = { { layoutName = "Shared", layoutType = 1, systems = {} } }
 			for _, x in ipairs(s.layouts) do l[#l + 1] = x end
-			return { layouts = l, activeLayout = s.active }
+			return { layouts = l, activeLayout = s.activeBy[s.style] or 1 }
 		end,
+		-- (like the game: the active layout given here is not kept)
 		SaveLayouts = function(data)
 			s.layouts = {}
 			for _, x in ipairs(data.layouts) do if x.layoutType == 2 then s.layouts[#s.layouts + 1] = x end end
-			s.active = data.activeLayout
 		end,
+		SetActiveLayout = function(i) s.activeBy[s.style] = i end,
 	}
+	-- minimap buttons: one LibDBIcon, one placed by hand
+	local ldbLib = { objects = {} }
+	for name, db in pairs(s.ldb) do ldbLib.objects[name] = { db = db } end
+	function ldbLib:Refresh() end
+	function ldbLib:Show(name) self.objects[name].db.hide = nil end
+	function ldbLib:Hide(name) self.objects[name].db.hide = true end
+	api.LibStub = function(name) return name == "LibDBIcon-1.0" and ldbLib or nil end
+	local narci = { GetName = function() return "Narci_MinimapButton" end, GetNumPoints = function() return 1 end,
+		GetPoint = function() local p = s.narci; return p[1], api.Minimap, p[3], p[4], p[5] end,
+		IsShown = function() return true end, ClearAllPoints = function() s.narci = {} end,
+		SetPoint = function(_, a, rel, b, x, y) s.narci = { a, rel:GetName(), b, x, y } end,
+		SetShown = function() end, IsMovable = function() return true end,
+		SetUserPlaced = function() s.userPlaced = true end }
+	api.Narci_MinimapButton = narci
+	api.Minimap = { GetName = function() return "Minimap" end, GetChildren = function() return narci end }
+	api.InputUtil = { IsGamepadUIEnabled = function() return s.style == "pad" end }
 	api.GetNumBindings = function() return #s.bindings end
 	api.GetBinding = function(i) local b = s.bindings[i]; return b[1], "cat", select(2, unpack(b)) end
 	api.GetCurrentBindingSet = function() return s.bindSet end
@@ -192,7 +214,8 @@ local function Game(guid, loaded)
 		return f
 	end
 	api.UIParent = Obj()
-	api.C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end, NewTicker = function() return Obj() end }
+	api.C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end,
+		NewTicker = function(_, fn) local t = Obj(); t.fn = fn; tickers[#tickers + 1] = t; return t end }
 	api.InCombatLockdown = function() return false end
 	api.ReloadUI = function() log.reloaded = true end
 	api.PlaySound = function() end
@@ -203,7 +226,7 @@ local function Game(guid, loaded)
 	api.RAID_CLASS_COLORS = { PALADIN = { r = 0.96, g = 0.55, b = 0.73 }, PRIEST = { r = 1, g = 1, b = 1 } }
 	api.STANDARD_TEXT_FONT = "Fonts\\FRIZQT__.TTF"
 	api.hooksecurefunc = function() end
-	api.print = function(...) log.printed = table.concat({ ... }, " ") end
+	api.print = function(...) log.printed = (log.printed or "") .. table.concat({ ... }, " ") .. "\n" end
 	api.GetTime = os.clock
 	api.IsGamePadCursorControlEnabled = function() return false end
 	api.C_GamePad = { IsEnabled = function() return false end }
@@ -214,7 +237,7 @@ local saved = { account = {}, perChar = {} }
 
 local function Session(guid, loaded, perCharStart)
 	for k in pairs(G) do G[k] = nil end
-	frames, timers = {}, {}
+	frames, timers, tickers = {}, {}, {}
 	for k, v in pairs(Game(guid, loaded)) do G[k] = v end
 	G._G = G
 	-- saved variables
@@ -243,15 +266,17 @@ local function Logout(guid)
 end
 
 -- 1. Alberich plays, with his own settings ---------------------------------------------------
-saved.account.TestAddonDB = { profileKeys = { ["Alberich - R"] = "Alberich - R" },
-	profiles = { ["Alberich - R"] = { scale = 1.2 } }, chars = { ["Player-1-AAA"] = { x = 1 } }, log = { { who = "Alberich-Noir" } } }
+saved.account.TestAddonDB = { profileKeys = { ["Alberich - R"] = "Alberich - R", ["Alberich - "] = "Default" },
+	profiles = { ["Alberich - R"] = { scale = 1.2 } }, chars = { ["Player-1-AAA"] = { x = 1 } }, log = { { who = "Alberich-Noir" } },
+	use = { ["Alberich-R"] = { feel = "Alberich" } } }
 local ns = Session("Player-1-AAA", { Heirloom = true, TestAddon = true, OffAddon = true },
 	{ TestAddonCharDB = { opt = "alb" }, OffAddonCharDB = { off = "alb" } })
 local db = G.HeirloomDB
 local alb = db.chars["Player-1-AAA"]
 ok(alb and alb.name == "Alberich" and alb.last == "Noir", "snapshot who")
 ok(alb.game.editMode and alb.game.editMode.layouts[1].layoutName == "Alberich Native", "snapshot edit mode")
-ok(alb.game.editMode.active and alb.game.editMode.active.name == "Alberich Native" and alb.game.editMode.active.character, "snapshot active")
+local by = alb.game.editMode.activeBy
+ok(by.pad and by.pad.name == "Alberich Gamepad" and by.pad.character and not by.kbm, "snapshot active of the mode in use")
 ok(#alb.game.bindings.list == 2 and alb.game.bindings.set == 2, "snapshot bindings")
 ok(alb.game.macros[1].name == "Mount", "snapshot macros")
 ok(alb.game.actions.slots[2].name == "Mount" and alb.game.actions.count == 4, "snapshot actions")
@@ -259,6 +284,7 @@ ok(alb.game.chat[1].groups[2] == "GUILD" and alb.game.chat[1].channels[1] == "Tr
 ok(alb.game.options.nameplateMaxDistance == "150" and not alb.game.options.trackedQuests and not alb.game.options.accountThing, "snapshot options")
 ok(alb.addons.on.TestAddon and alb.addons.on.OffAddon, "snapshot addon list")
 ok(alb.saves.TestAddon.TestAddonCharDB.data.opt == "alb", "snapshot per-char save")
+ok(#alb.game.minimap == 2 and alb.game.minimap[1].name == "Narci_MinimapButton" and alb.game.minimap[2].pos == 200, "snapshot minimap")
 ok(not G.HeirloomFrame or not G.HeirloomFrame:IsShown(), "no window for an old character")
 Logout("Player-1-AAA")
 
@@ -270,7 +296,7 @@ ok(win and win:IsShown(), "window opens on a new character")
 ok(state.src == "Player-1-AAA", "source is Alberich")
 ok(cards[1]:IsShown() and cards[1].guid == "Player-1-AAA", "card")
 local n = ns.UI.Count()
-ok(n == 9, "preselected count " .. n) -- 6 game + list + TestAddon + OffAddon
+ok(n == 10, "preselected count " .. n) -- 7 game + list + TestAddon + OffAddon
 -- the row model: head, 6 game, head, list, 2 addons
 ok(rows[1].model.kind == "head" and rows[2].model.ref.label == "Edit Mode", "rows")
 local addonRow
@@ -280,13 +306,13 @@ ok(addonRow ~= nil, "addon row")
 addonRow.expand:Click()
 local parts = 0
 for _, row in ipairs(rows) do if row.model and row.model.kind == "part" then parts = parts + 1 end end
-ok(parts == 2, "parts shown " .. parts) -- the list ends at the window's 13 rows
-ok(#addonRow.model.ref.parts == 4, "TestAddon parts") -- per-char, chars, profileKeys, profiles
+ok(parts == 1, "parts shown " .. parts) -- the list ends at the window's 13 rows
+ok(#addonRow.model.ref.parts == 6, "TestAddon parts " .. #addonRow.model.ref.parts) -- per-char, chars, 2 profileKeys, profiles, use
 -- untick and tick a part
 local partRow
 for _, row in ipairs(rows) do if row.model and row.model.kind == "part" then partRow = row; break end end
 partRow:Click()
-ok(ns.UI.Count() == 9, "count by addon still 9")
+ok(ns.UI.Count() == 10, "count by addon still 10")
 partRow:Click()
 -- pad edge moves (down from the last game row skips the head)
 if rows[7].padEdge then
@@ -296,12 +322,14 @@ end
 -- bring
 win.bring:Click()
 ok(confirm:IsShown(), "confirm shown")
-ok(confirm.title:GetText() == "Bring 9", "confirm title " .. tostring(confirm.title:GetText()))
+ok(confirm.title:GetText() == "Bring 10", "confirm title " .. tostring(confirm.title:GetText()))
 confirm.go:Click()
 ok(log.reloaded, "reloaded")
 local cel = server["Player-1-BBB"]
 ok(cel.layouts[1] and cel.layouts[1].layoutName == "Celes Native", "edit mode renamed")
-ok(cel.active == 2 + 2, "active layout (2 presets + shared + Celes Native)")
+ok(cel.layouts[2] and cel.layouts[2].layoutName == "Celes Gamepad", "both layouts")
+ok(cel.activeBy.kbm == nil, "keyboard: none known, none set")
+ok(saved.account.HeirloomDB.layoutWait["Player-1-BBB"].info.name == "Celes Gamepad", "gamepad layout waits for gamepad mode")
 ok(cel.bindSet == 2, "bindings character set")
 local jump
 for _, b in ipairs(cel.bindings) do if b[1] == "JUMP" then jump = b end end
@@ -311,11 +339,15 @@ ok(cel.actions[2] and cel.actions[2][1] == "macro" and cel.actions[3][1] == "ite
 ok(cel.chat[1][2] == 14 and cel.chat[1][4][2] == "GUILD" and cel.chat[1][5][1] == "Trade", "chat")
 ok(cel.cvars.nameplateMaxDistance == "150", "options")
 ok(cel.addons.OffAddon, "addon list enabled OffAddon")
+ok(cel.ldb.TestAddon.minimapPos == 200 and not cel.ldb.TestAddon.hide, "LibDBIcon button angle and shown")
+ok(cel.narci[1] == "RIGHT" and cel.narci[4] == -10 and cel.userPlaced, "placed button moved and kept")
 Logout("Player-1-BBB")
 local acc = saved.account.TestAddonDB
 ok(acc.chars["Player-1-BBB"] and acc.chars["Player-1-BBB"].x == 1, "keyed entry copied")
 ok(acc.profileKeys["Celes - R"] == "Celes - R", "profile key remapped")
 ok(acc.profiles["Celes - R"] and acc.profiles["Celes - R"].scale == 1.2, "profile copied")
+ok(acc.profileKeys["Celes - "] == "Default", "blank-realm key copied")
+ok(acc.use["Celes-R"] and acc.use["Celes-R"].feel == "Alberich", "Name-Realm key with the inferred realm")
 ok(acc.profiles["Alberich - R"].scale == 1.2 and acc.chars["Player-1-AAA"].x == 1, "source untouched")
 ok(#acc.log == 1, "lists untouched")
 ok(saved.perChar["Player-1-BBB"].TestAddonCharDB.opt == "alb", "per-char save written")
@@ -323,9 +355,14 @@ ok(saved.account.HeirloomDB.pending["Player-1-BBB"] and #saved.account.HeirloomD
 
 -- 3. Celes after the reload: OffAddon now loaded; the window offers Finish ---------------------
 log = {}
+cel.style = "pad"
 ns = Session("Player-1-BBB", { Heirloom = true, TestAddon = true, OffAddon = true })
+ok(#tickers == 1, "watching for gamepad mode")
+tickers[1].fn()
+ok(cel.activeBy.pad == 2 + 1 + 2, "gamepad layout selected in gamepad mode")
+ok(G.HeirloomDB.layoutWait["Player-1-BBB"] == nil, "wait done")
 win, confirm = ns.UI.Parts()
-ok(log.printed and log.printed:find("9 brought"), "told what came: " .. tostring(log.printed))
+ok(log.printed and log.printed:find("10 brought"), "told what came: " .. tostring(log.printed))
 ok(win and win:IsShown() and confirm:IsShown() and confirm.go.text:GetText() == "Finish", "finish offered")
 confirm.go:Click()
 ok(log.reloaded, "finish reloads")

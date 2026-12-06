@@ -72,6 +72,9 @@ local FORMS = {
 	function(c) return Has(c.name, c.last) and Squash(c.name .. "-" .. c.last) end,
 	function(c) return Has(c.name, c.nrealm) and Squash(c.name .. "-" .. c.nrealm) end,
 	function(c) return Has(c.name, c.realm) and Squash(c.name .. "-" .. c.realm) end,
+	-- (Forever gives addons a blank realm: "Name - " and "Name-" are real keys)
+	function(c) return Has(c.name) and c.name .. " - " end,
+	function(c) return Has(c.name) and c.name .. "-" end,
 }
 
 function U.Forms(c)
@@ -82,10 +85,14 @@ end
 
 -- match(s): the target's key for a source key, or nil. remap(s): s rewritten
 -- (unchanged when it is not a source key).
-function U.Mapper(src, dst)
+-- extra: more exact pairs (Edit Mode layouts renamed for the new character).
+function U.Mapper(src, dst, extra)
 	local a, b, exact = U.Forms(src), U.Forms(dst), {}
 	for i = 1, #FORMS do
 		if a[i] and b[i] and a[i] ~= b[i] and not exact[a[i]] then exact[a[i]] = b[i] end
+	end
+	for from, to in pairs(extra or {}) do
+		if from ~= to and not exact[from] then exact[from] = to end
 	end
 	local function match(s)
 		if type(s) ~= "string" then return nil end
@@ -100,6 +107,53 @@ function U.Mapper(src, dst)
 	end
 	local function remap(s) return match(s) or s end
 	return match, remap
+end
+
+-- The realm, when the game gives a blank one: the most used "Name - Realm" (or
+-- "Name-Realm", not the last name) among the keys of these saves.
+local function Escape(s) return (s:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")) end
+function U.InferRealm(c, roots)
+	if not (c and Has(c.name)) then return nil end
+	local spaced, dashed = "^" .. Escape(c.name) .. " %- (.+)$", "^" .. Escape(c.name) .. "%-(.+)$"
+	local votes, budget, seen = {}, 0, {}
+	local function walk(t, depth)
+		if depth > 4 or seen[t] or budget < 0 then return end
+		seen[t] = true
+		for k, v in pairs(t) do
+			budget = budget - 1
+			if budget < 0 then return end
+			if type(k) == "string" then
+				local r = k:match(spaced)
+				if r then
+					votes[r] = (votes[r] or 0) + 2
+				else
+					r = k:match(dashed)
+					if r and r ~= c.last and not r:find("^%s") then votes[r] = (votes[r] or 0) + 1 end
+				end
+				if type(v) == "table" then walk(v, depth + 1) end
+			end
+		end
+	end
+	-- (each save looks at 8000 keys at most)
+	for _, root in pairs(roots or {}) do
+		if type(root) == "table" then budget = 8000; walk(root, 1) end
+	end
+	local best, most = nil, 0
+	for r, n in pairs(votes) do
+		if n > most or (n == most and best and #r > #best) then best, most = r, n end
+	end
+	return best
+end
+
+-- A copy of a character with the realm filled in when blank.
+function U.WithRealm(c, realm)
+	local out = {}
+	for k, v in pairs(c or {}) do out[k] = v end
+	if Has(realm) then
+		if not Has(out.realm) then out.realm = realm end
+		if not Has(out.nrealm) then out.nrealm = (realm:gsub("%s", "")) end
+	end
+	return out
 end
 
 -- The source character's entries inside one saved table: { path, key, newKey,

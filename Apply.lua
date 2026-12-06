@@ -24,14 +24,51 @@ local function Rename(name, from, to)
 	return name:sub(1, a - 1) .. to .. name:sub(b + 1)
 end
 
+-- The layout a snapshot names, as SetActiveLayout's index (presets first).
+local function IndexOf(data, count, info)
+	if not info then return nil end
+	if info.preset then return info.preset <= count and info.preset or nil end
+	for i, layout in ipairs(data.layouts) do
+		if layout.layoutName == info.name and (layout.layoutType == CharacterType()) == (info.character == true) then
+			return count + i
+		end
+	end
+end
+
+-- Makes this layout the active one for the mode the UI is in now.
+function A.Activate(info)
+	local data = Safe(C_EditMode.GetLayouts)
+	local count = S.PresetCount()
+	if type(data) ~= "table" or not count then return false end
+	local index = IndexOf(data, count, info)
+	if not index then return false end
+	if data.activeLayout == index then return true end
+	if not pcall(C_EditMode.SetActiveLayout, index) then return false end
+	local back = Safe(C_EditMode.GetLayouts)
+	return back and back.activeLayout == index or false
+end
+
+-- The gamepad layout Gamepad Companion made and selected for this character
+local function CompanionPad(src)
+	local db = rawget(_G, "GamepadCompanionEditModeDB")
+	local state = type(db) == "table" and type(db.characters) == "table" and db.characters[src.guid]
+	local native = type(state) == "table" and state.native
+	if type(native) == "table" and native.status == "selected" and type(native.layoutName) == "string" then
+		return { name = native.layoutName, character = true }
+	end
+end
+
+-- Copies the character layouts (renamed) and selects the active one of each
+-- mode: this mode now, the other when the UI next switches to it. Returns ok,
+-- the renames, and the wait for the other mode.
 function A.editMode(v, src, me)
 	local data = Safe(C_EditMode.GetLayouts)
-	local count, presets = S.PresetCount()
+	local count = S.PresetCount()
 	if type(data) ~= "table" or type(data.layouts) ~= "table" or not count then return false end
 	local maxPerType = Constants and Constants.EditModeConsts and Constants.EditModeConsts.EditModeMaxLayoutsPerType or 5
-	local function Find(name, character)
+	local function Find(name)
 		for i, layout in ipairs(data.layouts) do
-			if layout.layoutName == name and (layout.layoutType == CharacterType()) == character then return i end
+			if layout.layoutName == name and layout.layoutType == CharacterType() then return i end
 		end
 	end
 	local function Mine()
@@ -39,31 +76,34 @@ function A.editMode(v, src, me)
 		for _, layout in ipairs(data.layouts) do if layout.layoutType == CharacterType() then n = n + 1 end end
 		return n
 	end
-	local names = {}
+	local renames = {}
 	for _, layout in ipairs(v.layouts or {}) do
 		local copy = U.Copy(layout)
 		copy.layoutName = Rename(layout.layoutName, src.name, me.name)
 		copy.layoutType = CharacterType()
-		names[layout.layoutName] = copy.layoutName
-		local at = Find(copy.layoutName, true)
+		renames[layout.layoutName] = copy.layoutName
+		local at = Find(copy.layoutName)
 		if at then
 			data.layouts[at] = copy
 		elseif Mine() < maxPerType then
 			data.layouts[#data.layouts + 1] = copy
 		end
 	end
-	local active = v.active
-	if active then
-		if active.preset and active.preset <= count then
-			data.activeLayout = active.preset
-		else
-			local at = active.character and Find(names[active.name] or active.name, true)
-				or Find(active.name, false)
-			if at then data.activeLayout = count + at end
-		end
+	if not pcall(C_EditMode.SaveLayouts, data) then return false end
+
+	local by = {}
+	for k, info in pairs(v.activeBy or { kbm = v.active }) do by[k] = info end
+	by.pad = by.pad or CompanionPad(src)
+	local function Mapped(info)
+		if not info then return nil end
+		if info.character then return { name = renames[info.name] or info.name, character = true } end
+		return { preset = info.preset, name = info.name }
 	end
-	local ok = pcall(C_EditMode.SaveLayouts, data)
-	return ok
+	local now = S.Style()
+	local other = now == "pad" and "kbm" or "pad"
+	if by[now] then A.Activate(Mapped(by[now])) end
+	local wait = by[other] and { style = other, info = Mapped(by[other]) } or nil
+	return true, renames, wait
 end
 
 -- Key bindings ----------------------------------------------------------------------------
@@ -163,6 +203,38 @@ function A.options(v)
 	return true, set
 end
 
+-- Minimap buttons ---------------------------------------------------------------------------------
+function A.minimap(v)
+	local ldb = LibStub and Safe(LibStub, "LibDBIcon-1.0", true)
+	local placed = 0
+	for _, b in ipairs(v) do
+		if b.ldb then
+			local button = type(ldb) == "table" and type(ldb.objects) == "table" and ldb.objects[b.ldb]
+			if button then
+				if type(button.db) == "table" then
+					button.db.minimapPos = b.pos
+					button.db.hide = b.hide or nil
+				end
+				Safe(ldb.Refresh, ldb, b.ldb)
+				if b.hide then Safe(ldb.Hide, ldb, b.ldb) else Safe(ldb.Show, ldb, b.ldb) end
+				placed = placed + 1
+			end
+		else
+			local f = rawget(_G, b.name)
+			if type(f) == "table" and f.ClearAllPoints then
+				Safe(f.ClearAllPoints, f)
+				for _, p in ipairs(b.points) do
+					Safe(f.SetPoint, f, p[1], rawget(_G, p[2]) or rawget(_G, "Minimap"), p[3], p[4], p[5])
+				end
+				Safe(f.SetShown, f, b.shown)
+				if Safe(f.IsMovable, f) then Safe(f.SetUserPlaced, f, true) end
+				placed = placed + 1
+			end
+		end
+	end
+	return true, placed
+end
+
 -- Addon list (applies at the reload) ----------------------------------------------------------
 function A.list(v, me)
 	local own = { Heirloom = true }
@@ -182,9 +254,9 @@ end
 -- Addon saves (at logout) -----------------------------------------------------------------------
 -- job: { kind = "pc"|"key", addon, sv, src = guid, path, key, newKey }
 function A.WriteSave(job, db, me)
-	local src = db.chars[job.src]
+	local src = job.from or db.chars[job.src]
 	if not src then return false end
-	local _, remap = U.Mapper(src, me)
+	local _, remap = U.Mapper(src, job.to or me, job.renames)
 	if job.kind == "pc" then
 		local snap = src.saves and src.saves[job.addon] and src.saves[job.addon][job.sv]
 		if not snap then return false end
@@ -214,17 +286,25 @@ function A.WriteSaves(jobs, db, me)
 end
 
 -- Everything picked: picks = { [id] = srcGuid }, cats = { [srcGuid] = catalog }
-local GAME_ORDER = { "macros", "actions", "bindings", "editMode", "chat", "options" }
+local GAME_ORDER = { "macros", "actions", "bindings", "editMode", "chat", "options", "minimap" }
 
-function A.Bring(db, picks, cats)
+-- realmOf(guid): the realm to fill in for that source (Forever gives blank ones)
+function A.Bring(db, picks, cats, realmOf)
 	local me = Me()
 	if not me or InCombatLockdown() then return false end
-	local done = {}
+	local renames = {}
+	db.layoutWait = type(db.layoutWait) == "table" and db.layoutWait or {}
 	for _, key in ipairs(GAME_ORDER) do
 		local srcGuid = picks["g:" .. key]
 		local src = srcGuid and db.chars[srcGuid]
 		local v = src and src.game and src.game[key]
-		if v then done[#done + 1] = { key, Safe(A[key], v, src, me) and true or false } end
+		if v then
+			local ok, a, b = Safe(A[key], v, src, me)
+			if key == "editMode" and ok then
+				renames[srcGuid] = a
+				db.layoutWait[me.guid] = b
+			end
+		end
 	end
 	local listSrc = picks["a:list"] and db.chars[picks["a:list"]]
 	if listSrc and listSrc.addons then Safe(A.list, listSrc.addons, me) end
@@ -233,8 +313,10 @@ function A.Bring(db, picks, cats)
 	for id, srcGuid in pairs(picks) do
 		local part = cats[srcGuid] and cats[srcGuid].byId[id]
 		if part and part.kind then
+			local realm = realmOf and realmOf(srcGuid)
 			jobs[#jobs + 1] = { kind = part.kind, addon = part.addon, sv = part.sv, src = srcGuid,
-				path = part.path, key = part.key, newKey = part.newKey }
+				path = part.path, key = part.key, newKey = part.newKey, renames = renames[srcGuid],
+				from = U.WithRealm(db.chars[srcGuid], realm), to = U.WithRealm(me, realm) }
 		end
 	end
 	-- (the game makes a fresh character's own entries during this session: ours go last)

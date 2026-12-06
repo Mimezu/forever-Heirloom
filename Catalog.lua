@@ -19,6 +19,9 @@ C.DATA = {
 	Details_DataStorage = true, ImprovedForever = true, ForeverRestore = true,
 }
 
+-- Saves whose parts start ticked whatever their size (settings, not history).
+C.SETTINGS = { GamepadCompanionEditModeDB = true }
+
 local GAME = {
 	{ key = "editMode", label = "Edit Mode", icon = I .. "INV_Misc_Spyglass_02" },
 	{ key = "actions", label = "Action bars", icon = I .. "INV_Misc_Book_09" },
@@ -26,6 +29,7 @@ local GAME = {
 	{ key = "macros", label = "Macros", icon = I .. "INV_Misc_Note_01" },
 	{ key = "chat", label = "Chat tabs", icon = I .. "INV_Letter_02" },
 	{ key = "options", label = "Options", icon = I .. "INV_Gizmo_02" },
+	{ key = "minimap", label = "Minimap buttons", icon = I .. "INV_Misc_Map_01" },
 }
 C.GAME = GAME
 
@@ -33,16 +37,20 @@ local function Detail(key, g)
 	local v = g and g[key]
 	if v == nil then return nil end
 	if key == "editMode" then
-		if v.active and v.active.name then return v.active.name end
+		local by = v.activeBy or { kbm = v.active }
+		local shown = by.pad or by.kbm
+		if shown and shown.name then return shown.name end
 		return #v.layouts > 0 and (#v.layouts .. " layouts") or nil
 	elseif key == "bindings" then
 		if v.set == 1 then return "Account" end
 		return #v.list > 0 and (#v.list .. " keys") or nil
 	elseif key == "actions" then
 		return v.count > 0 and (v.count .. " slots") or nil
-	elseif key == "macros" or key == "chat" then
+	elseif key == "macros" or key == "chat" or key == "minimap" then
 		if #v == 0 then return nil end
-		return key == "chat" and (#v .. " tabs") or tostring(#v)
+		if key == "chat" then return #v .. " tabs" end
+		if key == "minimap" then return #v .. " buttons" end
+		return tostring(#v)
 	elseif key == "options" then
 		local n = 0
 		for _ in pairs(v) do n = n + 1 end
@@ -112,7 +120,8 @@ function C.Build(src, me, addons, saves)
 						.. table.concat(part.path or {}, "/") .. ":" .. (part.key or "")
 					part.addon = a.name
 					part.label = PartLabel(part)
-					part.default = (part.size or 0) <= U.DEFAULT_CAP and not C.DATA[a.name]
+					part.default = C.SETTINGS[part.sv]
+						or ((part.size or 0) <= U.DEFAULT_CAP and not C.DATA[a.name])
 					entry.size = entry.size + (part.size or 0)
 					cat.byId[part.id] = part
 				end

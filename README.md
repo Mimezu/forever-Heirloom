@@ -8,12 +8,13 @@ Make an alt, log in: Heirloom opens. Pick a character on the left, tick what to 
 
 | Game | Addons |
 |---|---|
-| Edit Mode (character layouts, active layout) | Addon list (on / off) |
+| Edit Mode (character layouts, active layout for keyboard and for gamepad) | Addon list (on / off) |
 | Action bars (spells this character knows, macros, items) | Each addon's settings: its per-character save and the character's entries in its account save (profiles, profile keys, per-character tables) |
 | Key bindings | |
 | Macros (character macros) | |
 | Chat tabs (names, size, color, messages, channels) | |
 | Options (per-character game options) | |
+| Minimap buttons (angle, place, shown) | |
 
 History and collections (journals, prices, recipes) start unticked. **+** opens an addon's parts.
 

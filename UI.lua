@@ -137,6 +137,27 @@ local function Button(parent, label, primary, width)
 end
 
 -- State -----------------------------------------------------------------------------------
+-- The realm to fill in for a character (Forever gives addons a blank one): the
+-- last one the game gave, else the one its keys in the account saves name.
+local function RealmOf(guid)
+	if DB().realm then return DB().realm end
+	state.realms = state.realms or {}
+	if state.realms[guid] == nil then
+		local roots = {}
+		for i = 1, S.AddonCount() do
+			local name = S.AddonName(i)
+			if name and C_AddOns.IsAddOnLoaded(name) then
+				for _, sv in ipairs(S.SaveNames(name, false)) do
+					local v = rawget(_G, sv)
+					if type(v) == "table" then roots[#roots + 1] = v end
+				end
+			end
+		end
+		state.realms[guid] = U.InferRealm(DB().chars[guid], roots) or false
+	end
+	return state.realms[guid] or nil
+end
+
 local function Cat(guid)
 	if not guid then return nil end
 	if not state.cats[guid] then
@@ -157,7 +178,8 @@ local function Cat(guid)
 			end
 			return out
 		end
-		state.cats[guid] = C.Build(DB().chars[guid], me, addons, saves)
+		local realm = RealmOf(guid)
+		state.cats[guid] = C.Build(U.WithRealm(DB().chars[guid], realm), U.WithRealm(me, realm), addons, saves)
 	end
 	return state.cats[guid]
 end
@@ -469,7 +491,7 @@ local function Go()
 		ReloadUI()
 		return
 	end
-	if A.Bring(DB(), state.picks, state.cats) then
+	if A.Bring(DB(), state.picks, state.cats, RealmOf) then
 		Play("IG_BACKPACK_OPEN")
 		ReloadUI()
 	end
@@ -793,7 +815,7 @@ function UI.Open(auto)
 	if not me then return end
 	if not win then Build() end
 	-- (fresh: the account saves may have changed since the last look)
-	state.cats = {}
+	state.cats, state.realms = {}, {}
 	state.others = Others()
 	if not state.src or not DB().chars[state.src] or state.src == me.guid then
 		state.src = state.others[1]

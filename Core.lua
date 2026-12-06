@@ -6,6 +6,7 @@ local S, A, UI = ns.S, ns.A, ns.UI
 local function Say(text) print("|cffdcc28aHeirloom|r " .. text) end
 
 local db
+local Watch
 
 local function Init()
 	HeirloomDB = type(HeirloomDB) == "table" and HeirloomDB or {}
@@ -15,6 +16,7 @@ local function Init()
 	db.pending = type(db.pending) == "table" and db.pending or {}
 	db.greeted = type(db.greeted) == "table" and db.greeted or {}
 	db.brought = type(db.brought) == "table" and db.brought or {}
+	db.layoutWait = type(db.layoutWait) == "table" and db.layoutWait or {}
 end
 
 local function HasOthers(guid)
@@ -22,6 +24,24 @@ local function HasOthers(guid)
 		if other ~= guid and type(c) == "table" and c.game then return true end
 	end
 	return false
+end
+
+-- The other mode's layout from the last bring: selected once the UI is in that
+-- mode (checked every 2 s, only while one waits).
+local watcher
+Watch = function(me)
+	db.layoutWait = type(db.layoutWait) == "table" and db.layoutWait or {}
+	if watcher or not db.layoutWait[me.guid] then return end
+	watcher = C_Timer.NewTicker(2, function()
+		local wait = db.layoutWait[me.guid]
+		if not wait then watcher:Cancel(); watcher = nil; return end
+		local editing = EditModeManagerFrame and EditModeManagerFrame.editModeActive
+		if InCombatLockdown() or editing or S.Style() ~= wait.style then return end
+		if A.Activate(wait.info) then
+			db.layoutWait[me.guid] = nil
+			Say(tostring(wait.info.name) .. " is your " .. (wait.style == "pad" and "gamepad" or "keyboard") .. " layout")
+		end
+	end)
 end
 
 local function AfterLogin()
@@ -33,7 +53,15 @@ local function AfterLogin()
 	-- (registered now, so it runs after the other addons' logout code)
 	local logout = CreateFrame("Frame")
 	logout:RegisterEvent("PLAYER_LOGOUT")
-	logout:SetScript("OnEvent", function() pcall(S.Take, db, true) end)
+	logout:SetScript("OnEvent", function() pcall(S.Take, db, true, true) end)
+
+	-- Edit Mode changes: keep the active layout of the mode in use
+	if C_EditMode and hooksecurefunc then
+		hooksecurefunc(C_EditMode, "SetActiveLayout", function()
+			C_Timer.After(1, function() pcall(S.Take, db, false) end)
+		end)
+	end
+	Watch(me)
 
 	local brought = db.brought[me.guid]
 	if brought and not brought.told then

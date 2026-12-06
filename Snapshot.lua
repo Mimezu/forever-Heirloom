@@ -50,24 +50,37 @@ local function CharacterType()
 	return Enum and Enum.EditModeLayoutType and Enum.EditModeLayoutType.Character or 2
 end
 
-local function EditMode()
+-- The input mode Blizzard's UI is in: Edit Mode keeps one active layout per mode.
+function S.Style()
+	return (InputUtil and Safe(InputUtil.IsGamepadUIEnabled) == true) and "pad" or "kbm"
+end
+
+function S.ActiveInfo(data, count, presets)
+	local active = data and data.activeLayout
+	if type(active) ~= "number" then return nil end
+	if active <= count then
+		return { preset = active, name = presets[active] and presets[active].layoutName }
+	end
+	local layout = data.layouts[active - count]
+	if layout then return { name = layout.layoutName, character = layout.layoutType == CharacterType() } end
+end
+
+-- old: the last snapshot (the other mode's active layout is kept from it)
+local function EditMode(old)
 	if not (C_EditMode and C_EditMode.GetLayouts) then return nil end
 	local data = Safe(C_EditMode.GetLayouts)
 	local count, presets = S.PresetCount()
 	if type(data) ~= "table" or type(data.layouts) ~= "table" or not count then return nil end
-	local out = { layouts = {} }
+	local out = { layouts = {}, activeBy = {} }
 	for _, layout in ipairs(data.layouts) do
 		if layout.layoutType == CharacterType() then out.layouts[#out.layouts + 1] = U.Copy(layout) end
 	end
-	local active = data.activeLayout
-	if type(active) == "number" then
-		if active <= count then
-			out.active = { preset = active, name = presets[active] and presets[active].layoutName }
-		elseif data.layouts[active - count] then
-			local layout = data.layouts[active - count]
-			out.active = { name = layout.layoutName, character = layout.layoutType == CharacterType() }
-		end
+	if type(old) == "table" then
+		for k, v in pairs(old.activeBy or {}) do out.activeBy[k] = v end
+		-- (0.1.0 kept one, taken in the keyboard UI)
+		if old.active and not old.activeBy then out.activeBy.kbm = old.active end
 	end
+	out.activeBy[S.Style()] = S.ActiveInfo(data, count, presets) or out.activeBy[S.Style()]
 	return out
 end
 
@@ -161,6 +174,45 @@ local function Options()
 	return out
 end
 
+-- Minimap buttons: LibDBIcon ones by their angle, others by their anchor
+local function AddonButton(name)
+	return type(name) == "string" and name:find("[Mm]ini[Mm]ap") and not name:find("^Mini[Mm]ap")
+		and not name:find("^Blizzard") and not name:find("^LibDBIcon")
+end
+
+local function Minimap()
+	local out, seen = {}, {}
+	local ldb = LibStub and Safe(LibStub, "LibDBIcon-1.0", true)
+	if type(ldb) == "table" and type(ldb.objects) == "table" then
+		for name, button in pairs(ldb.objects) do
+			local db = type(button.db) == "table" and button.db or nil
+			out[#out + 1] = { ldb = name, pos = db and db.minimapPos or button.minimapPos,
+				hide = (db and db.hide) and true or false }
+			seen[button] = true
+		end
+	end
+	local parents = { rawget(_G, "Minimap"), rawget(_G, "MinimapBackdrop"), rawget(_G, "MinimapCluster") }
+	for _, parent in ipairs(parents) do
+		if type(parent) == "table" and parent.GetChildren then
+			for _, f in ipairs({ parent:GetChildren() }) do
+				local name = f.GetName and f:GetName()
+				if not seen[f] and AddonButton(name) then
+					seen[f] = true
+					local points = {}
+					for i = 1, f:GetNumPoints() do
+						local point, rel, relPoint, x, y = f:GetPoint(i)
+						local relName = rel and rel.GetName and rel:GetName()
+						if relName then points[#points + 1] = { point, relName, relPoint, x, y } end
+					end
+					if #points > 0 then out[#out + 1] = { name = name, points = points, shown = f:IsShown() } end
+				end
+			end
+		end
+	end
+	table.sort(out, function(a, b) return (a.ldb or a.name) < (b.ldb or b.name) end)
+	return out
+end
+
 -- Addons on this character ----------------------------------------------------------
 function S.AddonCount() return C_AddOns and C_AddOns.GetNumAddOns() or 0 end
 
@@ -213,8 +265,9 @@ local function PerCharacter()
 	return out
 end
 
--- Keep this character's things; each part fails on its own.
-function S.Take(db, withSaves)
+-- Keep this character's things; each part fails on its own. (At logout
+-- Edit Mode is left as it was: the UI may already be leaving gamepad mode.)
+function S.Take(db, withSaves, logout)
 	local me = S.Me()
 	if not me then return nil end
 	local c = db.chars[me.guid] or {}
@@ -222,12 +275,14 @@ function S.Take(db, withSaves)
 	for k, v in pairs(me) do c[k] = v end
 	c.seen = time()
 	c.game = c.game or {}
-	local parts = { editMode = EditMode, bindings = Bindings, macros = Macros, actions = Actions,
-		chat = Chat, options = Options }
+	local parts = { editMode = not logout and EditMode or nil, bindings = Bindings, macros = Macros,
+		actions = Actions, chat = Chat, options = Options, minimap = Minimap }
 	for key, fn in pairs(parts) do
-		local value = Safe(fn)
+		local value = Safe(fn, c.game[key])
 		if value ~= nil then c.game[key] = value end
 	end
+	local realm = Safe(GetRealmName)
+	if type(realm) == "string" and realm ~= "" then db.realm = realm end
 	local list = Safe(AddonList, me)
 	if list then c.addons = list end
 	if withSaves then

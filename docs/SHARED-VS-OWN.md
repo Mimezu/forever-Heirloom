@@ -1,8 +1,8 @@
 # Shared vs own: how our addons keep settings per character
 
 An audit for Heirloom, made on 2026-12-06 against the real saves of Alberich
-(Paladin, Horde) and Mime Silverstring (Warrior, Alliance, level 1). It reads
-code and saves only. Nothing in it has been changed yet.
+(Paladin, Horde) and Mime Silverstring (Warrior, Alliance, level 1). The
+fixes it asked for were built the same day; see "Where each addon stands".
 
 ## The short answer
 
@@ -149,6 +149,26 @@ copied pointer).
 - Addon list: decided per addon from the game (loaded, `DISABLED`), never from
   the account-wide state; set only with a character argument proven to be read
   as this character. 0.3 lists with every addon on are not offered.
+
+## Where each addon stands (2026-12-06 evening)
+
+All committed, none pushed or checked in game yet.
+
+| Addon | Shared | Own per character |
+|---|---|---|
+| GamepadCompanion 0.99.2 | Controls/Feel profiles, bar places (Base, L2, R2, both, compact bars) | Spells per class (`char.classKeys`); stance bar and class buttons placed per class; history in `GamepadCompanionStateDB`; `use` by GUID; Profiles tab, live switch, safety copies |
+| FrameGambit 1.3.25 | One profile pointer by default | Optional `characterProfiles[GUID]` ("For: This character", "Make my own") |
+| Resonance 2.8.0 | Account sound sets (`sets`), new characters start on `DB.shared` | Set choice by GUID; "Only <character>" sections; other classes in folds |
+| BindCards 0.6.5 | General and class sets | Character set; "Start from…" offer; `CopyCharacterSetFrom` |
+| Halo 0.9.53 | Rings for everyone | Owned rings (`OwnerKey`: Name-Last, else GUID); "Copy all rings" |
+| CompanionJournal 1.60.3 | Voice, teller, style | Record stamped with `guid`; foreign records never written |
+| TenMinuteGoblin 0.16.4 | Prices of the faction in use (`houses.sides`) | `chars` / `money.chars` stamped with `guid`; a copy is reset |
+| RPVoice 0.8.1 | Phrases, avoid list | Name, persona, race (`owner` GUID) |
+| WardrobeTimeCapsule 1.3.3 | `autoDefault` for new albums | Albums by GUID |
+| ForeverNames 1.26.1, FloatingMap 0.15.2, GearGlance 2.6.3 | Looks | CVar memory per GUID; flights healed; sale marks stamped |
+
+Still open: the GPC Controller page editing each stance's bar (in progress);
+Details profiles beyond `active_profile`; Narcissus starts unticked.
 
 ## Smaller addon fixes found
 

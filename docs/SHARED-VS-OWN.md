@@ -156,7 +156,7 @@ All committed, none pushed or checked in game yet.
 
 | Addon | Shared | Own per character |
 |---|---|---|
-| GamepadCompanion 0.99.2 | Controls/Feel profiles, bar places (Base, L2, R2, both, compact bars) | Spells per class (`char.classKeys`); stance bar and class buttons placed per class; history in `GamepadCompanionStateDB`; `use` by GUID; Profiles tab, live switch, safety copies |
+| GamepadCompanion 0.99.3 | Controls/Feel profiles, bar places (Base, L2, R2, both, compact bars) | Spells per class (`char.classKeys`); stance bar and class buttons placed per class; history in `GamepadCompanionStateDB`; `use` by GUID; Profiles tab, live switch, safety copies |
 | FrameGambit 1.3.25 | One profile pointer by default | Optional `characterProfiles[GUID]` ("For: This character", "Make my own") |
 | Resonance 2.8.0 | Account sound sets (`sets`), new characters start on `DB.shared` | Set choice by GUID; "Only <character>" sections; other classes in folds |
 | BindCards 0.6.5 | General and class sets | Character set; "Start from…" offer; `CopyCharacterSetFrom` |
@@ -167,7 +167,7 @@ All committed, none pushed or checked in game yet.
 | WardrobeTimeCapsule 1.3.3 | `autoDefault` for new albums | Albums by GUID |
 | ForeverNames 1.26.1, FloatingMap 0.15.2, GearGlance 2.6.3 | Looks | CVar memory per GUID; flights healed; sale marks stamped |
 
-Still open: the GPC Controller page editing each stance's bar (in progress);
+Done: GPC 0.99.3 Controller page edits each stance's own bar. Still open:
 Details profiles beyond `active_profile`; Narcissus starts unticked.
 
 ## Smaller addon fixes found
